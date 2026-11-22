@@ -108,15 +108,25 @@ test("gate is a bounded managed component and the inventory limit is eight", () 
 })
 
 test("connection state only blames the internet when the separate check also failed", () => {
-  assert.equal(connectionState({ ...status, relay_state: "connected", internet_state: "unreachable" }), "connected")
-  assert.equal(connectionState({ ...status, relay_state: "unreachable", internet_state: "connected" }), "vps_unreachable")
-  assert.equal(connectionState({ ...status, relay_state: "unreachable", internet_state: "unreachable" }), "no_internet")
-  assert.equal(connectionState({ ...status, relay_state: "unreachable", internet_state: "unknown" }), "unknown")
-  assert.equal(connectionState({ ...status, relay_state: "authentication_failed", internet_state: "connected" }), "unknown")
+  const running = { ...status, remote: { ...status.remote, host_state: "running" as const } }
+  assert.equal(connectionState({ ...running, relay_state: "connected", internet_state: "unreachable" }), "connected")
+  assert.equal(connectionState({ ...running, relay_state: "unreachable", internet_state: "connected" }), "vps_unreachable")
+  assert.equal(connectionState({ ...running, relay_state: "unreachable", internet_state: "unreachable" }), "no_internet")
+  assert.equal(connectionState({ ...running, relay_state: "unreachable", internet_state: "unknown" }), "unknown")
+  assert.equal(connectionState({ ...running, relay_state: "authentication_failed", internet_state: "connected" }), "unknown")
+})
+
+test("a stopped host is reported as stopped even with automatic reconnect enabled", () => {
+  const stopped = { ...status, settings: { auto_reconnect: true, auto_wake: false } }
+  assert.equal(connectionState(stopped), "remote_stopped")
+  assert.match(recoveryStatus(stopped), /remote host is stopped.*automatic reconnect is on.*automatic wake is off/i)
+  assert.equal(connectionState({ ...stopped, relay_state: "connected" }), "connected")
+  assert.equal(connectionState({ ...stopped, remote: { ...stopped.remote, host_state: "running" } }), "vps_unreachable")
 })
 
 test("recovery status shows the actual failure instead of masking it as VPS unreachable", () => {
-  const failed = { ...status, recovery: { ...status.recovery, last_error: "relay_ssh_timeout" } }
+  const running = { ...status, remote: { ...status.remote, host_state: "running" as const } }
+  const failed = { ...running, recovery: { ...running.recovery, last_error: "relay_ssh_timeout" } }
   assert.match(recoveryStatus(failed), /SSH.*timed out/)
   assert.match(recoveryStatus({ ...failed, recovery: { ...failed.recovery, last_error: "relay_recovery_failed" } }), /SSH\/relay recovery failed/)
   assert.match(recoveryStatus({ ...failed, recovery: { ...failed.recovery, last_error: "host_stopped" } }), /Wake it manually/)
@@ -124,8 +134,8 @@ test("recovery status shows the actual failure instead of masking it as VPS unre
   assert.match(recoveryStatus({ ...failed, recovery: { ...failed.recovery, busy: true, phase: "recovering_remote_relay" } }), /In progress: recovering remote relay/)
   assert.match(recoveryStatus({ ...failed, error: "supervisor_unavailable" }), /local supervisor is unavailable/)
   assert.match(recoveryStatus({ ...failed, internet_state: "unreachable" }), /no internet connection/)
-  assert.match(recoveryStatus({ ...status, recovery: { ...status.recovery, last_error: "unreachable" } }), /Internet works, but/)
-  assert.match(recoveryStatus({ ...status, relay_state: "connected" }), /Authenticated relay is reachable/)
+  assert.match(recoveryStatus({ ...running, recovery: { ...running.recovery, last_error: "unreachable" } }), /Internet works, but/)
+  assert.match(recoveryStatus({ ...running, relay_state: "connected" }), /Authenticated relay is reachable/)
   assert.doesNotMatch(recoveryStatus({ ...failed, recovery: { ...failed.recovery, last_error: "untrusted diagnostic" } }), /untrusted diagnostic/)
 })
 

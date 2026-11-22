@@ -76,6 +76,7 @@ export function startSystemStatus(doc: Document = document, options: SystemOptio
       auth: system.auth,
       go: system.go ?? null,
       goAccounts: system.go_accounts ?? [],
+      settings: system.settings,
     }
   }
 

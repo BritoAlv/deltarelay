@@ -21,6 +21,11 @@ from providers.common import main, provider_command
 STATES = {'Available': 'running', 'Shutdown': 'stopped', 'ShuttingDown': 'stopping',
           'Starting': 'starting', 'Queued': 'starting', 'Provisioning': 'starting', 'Awaiting': 'starting'}
 
+# The Codespaces API is a remote call and can be slow on a degraded network.
+# Five seconds produced frequent false provider_timeout failures, which also
+# prevented an explicit Start action from reaching host.wake.
+STATUS_TIMEOUT_SECONDS = 20
+
 
 class CodespacesProvider:
     def __init__(self, config, run=provider_command, stop=None):
@@ -41,7 +46,8 @@ class CodespacesProvider:
 
     def status(self):
         try:
-            state = json.loads(self.run([self.cli, 'api', '--method', 'GET', self.endpoint, '--jq', '{state: .state}'], timeout=5)).get('state')
+            state = json.loads(self.run([self.cli, 'api', '--method', 'GET', self.endpoint, '--jq', '{state: .state}'],
+                                        timeout=STATUS_TIMEOUT_SECONDS)).get('state')
         except (ValueError, AttributeError):
             raise ProviderError('host_unavailable') from None
         if not isinstance(state, str) or state not in STATES:

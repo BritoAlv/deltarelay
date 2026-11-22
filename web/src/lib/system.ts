@@ -99,7 +99,9 @@ export type ConnectionState = "connected" | "remote_stopped" | "no_internet" | "
 
 export function connectionState(system: SystemStatus): ConnectionState {
   if (system.relay_state === "connected") return "connected"
-  if (system.relay_state === "unreachable" && system.remote.host_state === "stopped" && !system.settings.auto_reconnect && !system.settings.auto_wake) return "remote_stopped"
+  // A stopped host is a power state, not a transport failure, regardless of
+  // which automatic recovery permissions are enabled.
+  if (system.relay_state === "unreachable" && system.remote.host_state === "stopped") return "remote_stopped"
   // Only claim "no internet" when the independent external check also failed.
   // An unavailable supervisor leaves internet_state unknown.
   if (system.relay_state === "unreachable" && system.internet_state === "unreachable") return "no_internet"
@@ -124,7 +126,14 @@ export function recoveryStatus(system: SystemStatus): string {
     return `In progress: ${system.recovery.phase.replaceAll("_", " ")}${detail ? `. ${detail}` : ""}`
   }
   const connection = connectionState(system)
-  if (connection === "remote_stopped") return `The remote host is stopped. Automatic reconnect and wake are off. ${supportsRemote(system, "host.wake") ? "Use Wake on the remote-host card to resume, then re-enable recovery settings as needed." : "Resume it through your hosting provider."}`
+  if (connection === "remote_stopped") {
+    const automation = !system.settings.auto_reconnect && !system.settings.auto_wake
+      ? " Automatic reconnect and wake are off."
+      : system.settings.auto_wake
+        ? " Automatic wake is on; the host may be starting."
+        : " Automatic reconnect is on, but automatic wake is off."
+    return `The remote host is stopped.${automation} ${supportsRemote(system, "host.wake") ? "Use Wake on the remote-host card to resume, then re-enable recovery settings as needed." : "Resume it through your hosting provider."}`
+  }
   const paused = !system.settings.auto_reconnect ? " Automatic recovery is off. Use Start / recover system to recover the connection and resume automatic recovery." : ""
   if (connection === "no_internet") return controlError("no_internet") + paused
   const error = system.recovery.last_error

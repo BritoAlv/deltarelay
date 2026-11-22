@@ -19,6 +19,8 @@ from activity import MAX_LINE, STREAMS, TRACE_FD, OutputLines, inherited_trace
 VERSION = 1
 MAX_BYTES = 65536
 REQUIRED = ('describe', 'connection', 'status')
+# Status usually crosses the network; describe/connection read local config.
+REQUIRED_TIMEOUTS = {'describe': 5, 'connection': 5, 'status': 25}
 CAPABILITIES = ('relay.ensure', 'relay.restart', 'host.wake', 'host.stop')
 HOST_STATES = ('running', 'stopped', 'starting', 'stopping', 'unknown')
 RETRYABLE = frozenset(('unreachable', 'command_timeout', 'command_failed', 'provider_timeout',
@@ -361,7 +363,7 @@ class ExecutableProvider:
         if self.trace:
             self.trace('event', f'Provider call: {method} request={request["id"]}')
         try:
-            output = run_command(self.spec['command'], timeout=min(5, self.spec.get('timeout_seconds', 180)) if method in REQUIRED else self.spec.get('timeout_seconds', 180),
+            output = run_command(self.spec['command'], timeout=min(REQUIRED_TIMEOUTS.get(method, 5), self.spec.get('timeout_seconds', 180)) if method in REQUIRED else self.spec.get('timeout_seconds', 180),
                                  env=env, input=json.dumps(request).encode(), cancel=self.cancel, limit=MAX_BYTES,
                                  allow_gh=False, cleanup_group=True, exact_env=True,
                                  trace=self.trace, trace_children=True)

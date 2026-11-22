@@ -21,6 +21,8 @@ export interface SystemObservation {
   go: GoAllowance | null
   /** Usage for every saved OpenCode credential label, including inactive accounts. */
   goAccounts?: GoAccountUsage[]
+  /** Automatic recovery permissions from the same supervisor poll. */
+  settings?: { auto_reconnect: boolean; auto_wake: boolean }
 }
 
 // Five-second system polling can legitimately miss one or two ticks during a
