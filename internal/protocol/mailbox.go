@@ -41,6 +41,14 @@ type Info struct {
 	MaxJournalRecords       int      `json:"max_journal_records"`
 	CacheBytes              int64    `json:"cache_bytes"`
 	MaxCacheBytes           int64    `json:"max_cache_bytes"`
+
+	Process *ProcessUsage `json:"process,omitempty"`
+}
+
+// ProcessUsage describes the relay process. Unavailable measurements are omitted.
+type ProcessUsage struct {
+	CPUPercent *float64 `json:"cpu_percent,omitempty"` // ~15-second average; 100% is one logical CPU.
+	RSSBytes   *uint64  `json:"rss_bytes,omitempty"`   // Resident memory, including shared pages.
 }
 
 // RequestStatus contains no provider credentials, original URL or request body.

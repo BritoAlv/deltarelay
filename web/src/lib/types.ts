@@ -148,6 +148,7 @@ export interface Snapshot {
       max_response_storage_bytes: number
       pending_cancellations: number
       control_error?: string
+      process?: { cpu_percent?: number; rss_bytes?: number }
     }
   }
   providers: {

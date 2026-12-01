@@ -74,6 +74,13 @@ export function isSnapshot(value: unknown): value is Snapshot {
   if (!object(gateway) || !counters(gateway, ["active", "concurrency", "pending_cancellations"]) || !timestamp(gateway.started_at) || !optionalString(gateway.control_error)) return false
   if (!object(relay) || typeof relay.reachable !== "boolean" || !counters(relay, ["latency_ms"]) || !object(relay.health)) return false
   if (!counters(relay.health, ["version", "cache_bytes", "max_cache_bytes", "response_storage_bytes", "max_response_storage_bytes", "pending_cancellations"]) || typeof relay.health.forwarding !== "boolean" || typeof relay.health.state_id !== "string" || !optionalString(relay.health.control_error)) return false
+  const process = relay.health.process
+  if (process !== undefined) {
+    if (!object(process)) return false
+    if (process.rss_bytes !== undefined && !nonnegativeInteger(process.rss_bytes)) return false
+    const cpu = process.cpu_percent
+    if (cpu !== undefined && (typeof cpu !== "number" || !Number.isFinite(cpu) || cpu < 0)) return false
+  }
   if (!object(history) || history.version !== 1 || !hostLabel(history.host) || !timestamp(history.since) || !object(history.totals) || !counters(history.totals, totalKeys) || !optionalLegacy(history.totals)) return false
   if (outcomes(history.totals) > (history.totals.requests as number)) return false
   if (history.host_totals !== undefined) {

@@ -1,7 +1,7 @@
 import { escapeHtml as escape } from "../../lib/html.js"
 import { providerMark } from "../../lib/provider-marks.js"
 import { facts } from "../../lib/presentation.js"
-import { bytes, duration } from "../../lib/metrics.js"
+import { bytes, duration, percentage } from "../../lib/metrics.js"
 import { dataPhase, observationConnection, observationPhase, type DashboardViewState, type DataPhase } from "../../lib/state.js"
 import { countdown, type AllowanceMeter, type AuthStatus, type GoAccountUsage, type GoAllowance } from "../../lib/system.js"
 import type { Snapshot } from "../../lib/types.js"
@@ -230,6 +230,9 @@ export function mountHealth(root: HTMLElement): HealthFeature {
     const data = state.snapshot
     const { gateway, relay, history } = data
     const health = relay.health
+    const cpu = health.process?.cpu_percent
+    const rss = health.process?.rss_bytes
+    const cpuPercent = cpu !== undefined && cpu > 0 && cpu < 0.1 ? `<${percentage(0.1)}` : percentage(cpu ?? null)
     const stale = state.stale
     const networkConnection = observationConnection(state.system)
     const authStatus = state.system?.auth ?? null
@@ -284,7 +287,15 @@ export function mountHealth(root: HTMLElement): HealthFeature {
     const chooserScroll = oldChooser?.querySelector(".provider-account-options")?.scrollTop ?? 0
     cards.innerHTML = `
       <article class="system-card"><div class="system-card-top"><span class="system-icon">${icons[0]}</span>${statePill(controlIssue ? "Attention" : "Online", controlIssue ? "warning" : "good")}</div><h3>Local gateway</h3>${facts([["Request slots in use", `${gateway.active} of ${gateway.concurrency}`], ["Pending cancellations", gateway.pending_cancellations], ["Uptime", duration(Math.max(0, Date.parse(data.collected_at) - Date.parse(gateway.started_at)))]])}${gateway.control_error ? '<p class="warning">Control error</p>' : ""}</article>
-      <article class="system-card"><div class="system-card-top"><span class="system-icon">${icons[1]}</span>${statePill(remoteStopped ? "Stopped" : noInternet ? "No internet" : relay.reachable ? "Connected" : "Unreachable", remoteStopped ? "neutral" : noInternet ? "warning" : relay.reachable ? "good" : "bad")}</div><h3>Remote host connection</h3>${relay.reachable ? facts([["Host", remoteHost], ["Health check", `${relay.latency_ms} ms`], ["State ID", `${health.state_id.slice(0, 14)}…`]]) : `<p>${remoteStopped ? "Remote shutdown confirmed.<br />Resume using System controls or your hosting provider." : noInternet ? "Internet connectivity from this computer failed.<br />The remote host has not been contacted." : vpsUnreachable ? "Internet is reachable, but the relay did not respond.<br />Check the relay, VPN split routes, or SSH tunnel." : "Health check failed or timed out.<br />Check relay, VPN, or SSH tunnel."}</p><p class="system-meta">HOST ${escape(remoteHost.toUpperCase())} · ${remoteStopped ? stoppedMeta : noInternet ? "CHECK LOCAL NETWORK" : "NO DIRECT FALLBACK"}</p>`}</article>
+      <article class="system-card"><div class="system-card-top"><span class="system-icon">${icons[1]}</span>${statePill(remoteStopped ? "Stopped" : noInternet ? "No internet" : relay.reachable ? "Connected" : "Unreachable", remoteStopped ? "neutral" : noInternet ? "warning" : relay.reachable ? "good" : "bad")}</div><h3>Remote host connection</h3>
+        ${relay.reachable ? facts([
+          ["Host", remoteHost],
+          ["Health check", `${relay.latency_ms} ms`],
+          ["State ID", `${health.state_id.slice(0, 14)}…`],
+          ["Relay CPU (15s avg)", cpu === undefined ? "—" : `${cpuPercent} of 1 vCPU`],
+          ["Relay RAM (RSS)", rss === undefined ? "—" : bytes(rss)],
+        ]) : `<p>${remoteStopped ? "Remote shutdown confirmed.<br />Resume using System controls or your hosting provider." : noInternet ? "Internet connectivity from this computer failed.<br />The remote host has not been contacted." : vpsUnreachable ? "Internet is reachable, but the relay did not respond.<br />Check the relay, VPN split routes, or SSH tunnel." : "Health check failed or timed out.<br />Check relay, VPN, or SSH tunnel."}</p><p class="system-meta">HOST ${escape(remoteHost.toUpperCase())} · ${remoteStopped ? stoppedMeta : noInternet ? "CHECK LOCAL NETWORK" : "NO DIRECT FALLBACK"}</p>`}
+      </article>
       <article class="system-card"><div class="system-card-top"><span class="system-icon">${icons[2]}</span>${statePill(!relay.reachable ? "Unknown" : storageIssue ? "Near capacity" : "Available", !relay.reachable ? "neutral" : storageIssue ? "warning" : "good")}</div><h3>Storage &amp; mailbox</h3>${relay.reachable ? facts([["Cache used / limit", `${bytes(health.cache_bytes)} / ${bytes(health.max_cache_bytes)}`], ["Responses used / limit", `${bytes(health.response_storage_bytes)} / ${bytes(health.max_response_storage_bytes)}`]]) : `<p>${noInternet ? "Storage usage is unavailable.<br />Restore internet connectivity." : "Storage usage is unavailable.<br />Restore the remote host connection."}</p>`}<div class="storage-meter" role="progressbar" aria-label="Highest of cache and response-storage usage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${storagePercent}" title="Highest of cache and response-storage usage"><span style="width:${relay.reachable ? Math.min(100, Math.max(cacheRatio, responseRatio) * 100) : 0}%"></span></div>${history.persistence_error || !history.persistent ? `<p class="system-meta">${history.persistence_error ? "HISTORY SAVE FAILED" : "SESSION HISTORY IN MEMORY"}</p>` : ""}</article>
       <article class="system-card"><div class="system-card-top"><span class="system-icon">${icons[3]}</span>${statePill(!relay.reachable ? "Unknown" : health.forwarding ? providerIssue ? "Check results" : "Enabled" : "Disabled", !relay.reachable ? "neutral" : !health.forwarding || providerIssue ? "warning" : "good")}</div><h3>Provider details</h3><p>Latest retained results, not live probes</p>${tabs}${panels}</article>`
     cards.querySelector("#provider-auth")?.replaceWith(auth)

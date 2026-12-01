@@ -313,11 +313,14 @@ type Health struct {
 	MaxResponseStorageBytes int64  `json:"max_response_storage_bytes"`
 	PendingCancellations    int    `json:"pending_cancellations"`
 	ControlError            string `json:"control_error,omitempty"`
+
+	Process *protocol.ProcessUsage `json:"process,omitempty"`
 }
 
 func (c *Client) Health(ctx context.Context) (Health, error) {
 	info, err := c.Info(ctx)
 	pending, controlError := c.ControlStatus()
 	return Health{Version: info.Version, StateID: info.StateID, Forwarding: info.Forwarding, CacheBytes: info.CacheBytes, MaxCacheBytes: info.MaxCacheBytes,
-		ResponseStorageBytes: info.ResponseStorageBytes, MaxResponseStorageBytes: info.MaxResponseStorageBytes, PendingCancellations: pending, ControlError: controlError}, err
+		ResponseStorageBytes: info.ResponseStorageBytes, MaxResponseStorageBytes: info.MaxResponseStorageBytes,
+		PendingCancellations: pending, ControlError: controlError, Process: info.Process}, err
 }

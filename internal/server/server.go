@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"deltarelay/internal/journal"
@@ -64,6 +65,8 @@ type Server struct {
 	mailbox           *mailbox.Mailbox
 	maxJournalRecords int
 	jobs              *jobService
+	processUsage      atomic.Pointer[protocol.ProcessUsage]
+	stopSampling      context.CancelFunc
 }
 
 func New(config Config) (*Server, error) {
@@ -151,11 +154,13 @@ func New(config Config) (*Server, error) {
 	s.handle("GET /requests/{id}/response", s.requestResponse)
 	s.handle("POST /requests/{id}/ack", s.acknowledge)
 	s.handle("POST /requests/{id}/cancel", s.cancelRequest)
+	s.startProcessSampling(config.Context)
 	return s, nil
 }
 
-// Close cancels running provider jobs and waits for their terminal records.
+// Close stops process sampling, cancels running provider jobs, and waits for their terminal records.
 func (s *Server) Close() {
+	s.stopSampling()
 	s.jobs.Close()
 }
 

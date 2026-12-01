@@ -26,6 +26,7 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 		ResponseSegmentBytes: protocol.ResponseSegmentBytes, PollTimeoutSeconds: int(pollTimeout / time.Second),
 		ResponseStorageBytes: s.mailbox.Usage(), RetentionSeconds: max(1, int64(limits.Retention/time.Second)), MaxRuntimeSeconds: max(1, int64(s.jobs.MaxRuntime()/time.Second)),
 		MaxConcurrent: s.jobs.MaxConcurrent(), MaxJournalRecords: s.maxJournalRecords, CacheBytes: used, MaxCacheBytes: limit,
+		Process: s.processUsage.Load(),
 	})
 }
 

@@ -341,6 +341,11 @@ files must be private (`chmod 600`). Run from the repository root or pass an
 absolute `--assets` directory. `--listen 127.0.0.1:8791` changes the dashboard
 port, independently of the gateway.
 
+On **System health → Remote host connection**, relay CPU is averaged over
+roughly 15 seconds (100% is one vCPU), and relay RAM is resident memory (RSS).
+Both describe the remote relay process. A dash indicates an unavailable
+reading, including CPU before the first sample and metrics from older relays.
+
 The plugin forwards the hook's opaque `sessionID` and request kind in local-only
 `X-DeltaRelay-*` headers. The gateway strips those headers before dispatching
 anything to the VPS/provider; no request body is parsed or rewritten. Existing

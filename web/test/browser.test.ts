@@ -2307,6 +2307,33 @@ test("system health combines gateway diagnostics with supervisor network state",
   await page.close()
 })
 
+test("system health distinguishes measured relay resource usage from unavailable readings", async () => {
+  const page = openPage("system")
+  const snapshot = makeSnapshot(now)
+  page.setFetch(() => json(snapshot))
+  const dashboard = startDashboard(page.document, { autoStart: false })
+  const fact = (label: string) => [...page.document.querySelectorAll("#system-cards dt")]
+    .find((term) => term.textContent === label)?.nextElementSibling?.textContent
+  try {
+    snapshot.relay.health.process = { cpu_percent: 0.02, rss_bytes: 10 * 1024 ** 2 }
+    await dashboard.refresh()
+    assert.equal(fact("Relay CPU (15s avg)"), "<0.1% of 1 vCPU")
+    assert.equal(fact("Relay RAM (RSS)"), "10\u00a0MiB")
+
+    snapshot.relay.health.process.cpu_percent = 0
+    await dashboard.refresh()
+    assert.equal(fact("Relay CPU (15s avg)"), "0% of 1 vCPU")
+
+    delete snapshot.relay.health.process
+    await dashboard.refresh()
+    assert.equal(fact("Relay CPU (15s avg)"), "—")
+    assert.equal(fact("Relay RAM (RSS)"), "—")
+  } finally {
+    dashboard.destroy()
+    await page.close()
+  }
+})
+
 test("provider details shows the OpenCode Go allowance and switches provider tabs", async () => {
   const page = openPage("system")
   const snapshot = makeSnapshot(now)
