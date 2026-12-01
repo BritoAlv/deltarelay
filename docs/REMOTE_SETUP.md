@@ -55,8 +55,11 @@ unchanged; startup never replaces an existing deployment with onboarding default
    from this exact interrupted setup. Existing deployments, symlinked paths,
    changed credentials, and different identities are refused, not overwritten.
 5. The relay starts as an unprivileged detached process, listening only on remote
-   loopback. Its authenticated `/info` must match the new identity and enable
-   forwarding. No model generation is used as a health check.
+   loopback. For SSH hosts, it binds the preferred port (default `8787`), tries
+   up to eight adjacent ports if it is busy, then lets Linux choose a free port
+   if needed. Setup records the port actually bound for the tunnel and recovery.
+   Authenticated `/info` must match the new identity and enable forwarding. No
+   model generation is used as a health check.
 6. Setup saves the local identity pin and private provider/supervisor configuration,
    establishes the local tunnel, verifies authenticated health again, and starts
    the local gateway. Future startup uses normal recovery of this same deployment.
@@ -65,6 +68,13 @@ The remote directory holds `deltarelay`, `relay.token`, `upstreams.json`,
 `recover_relay.py`, `cache/`, PID/log files, and setup metadata. No systemd service
 is installed. The supervisor can start/restart that existing relay after a host
 restart, preserving cache, saved responses, and replay protection.
+
+Two people with separate SSH accounts on one VPS can use the same setup defaults,
+even at the same time. `~/.local/share/deltarelay` resolves to each remote user's
+home; the installer requires a private directory owned by that account and
+refuses to reuse another deployment. Each relay keeps its own token, cache,
+request journal, response mailbox, and process files. The local tunnel port on
+each PC stays the same. The assigned remote port is reused when that relay restarts.
 
 ## Progress and interrupted setup
 

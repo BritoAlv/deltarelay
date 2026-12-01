@@ -1,3 +1,5 @@
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 import io
 import json
 import os
@@ -12,6 +14,8 @@ import unittest
 from unittest.mock import patch
 
 import install_relay
+import recover_relay
+from providers.ssh import SSHProvider
 from remote_provider import ProviderError, private_json
 from supervision import onboarding
 from supervision.control import Handler, Server, control_request
@@ -23,6 +27,7 @@ REQUEST = {'provider': 'ssh', 'target': 'test-user@test-host',
            'remote_directory': '~/.local/share/new-relay', 'ssh_port': 22, 'remote_port': 18787,
            'confirmed': True}
 IDENTITY = 'a' * 64
+ASSIGNED_PORT = 18788
 
 
 def archive(files):
@@ -96,7 +101,7 @@ class SetupTest(unittest.TestCase):
         self.assertTrue(subject.operation.acquire(blocking=False))
         subject.operation.release()
 
-    def fake_runner(self, calls, fail=None):
+    def fake_runner(self, calls, fail=None, assigned_port=ASSIGNED_PORT):
         def run(command, **kwargs):
             calls.append((command, kwargs))
             if '-C' in command:
@@ -109,7 +114,10 @@ class SetupTest(unittest.TestCase):
             if fail == 'transfer':
                 raise ProviderError('command_timeout')
             pending = private_json(self.subject.setup.pending)
-            return json.dumps({'state_id': pending['state_id'], 'root': '/remote/private/relay'}).encode()
+            result = {'state_id': pending['state_id'], 'root': '/remote/private/relay'}
+            if '--auto-port' in shlex.split(command[-1]):
+                result['remote_port'] = assigned_port
+            return json.dumps(result).encode()
         return run
 
     def test_setup_transfers_secrets_only_on_stdin_and_saves_recovery_configuration(self):
@@ -136,9 +144,25 @@ class SetupTest(unittest.TestCase):
         self.assertEqual(configured['remote'], remote)
         provider = private_json(Path(remote['config_file']))
         self.assertEqual(provider['relay_state_file'], '/remote/private/relay/cache/mailbox/identity.json')
+        self.assertEqual(provider['remote_port'], ASSIGNED_PORT)
+        for key in ('start_command', 'restart_command'):
+            command = provider[key]
+            self.assertEqual(command[command.index('--port') + 1], str(ASSIGNED_PORT))
+            self.assertIn('--auto-port', command)
+        tunnel = SSHProvider(provider).call('connection')['tunnel']
+        self.assertIn(f'127.0.0.1:8787:127.0.0.1:{ASSIGNED_PORT}', tunnel['command'])
         self.assertIn('--restart', provider['restart_command'])
         self.assertIn('ssh.py', remote['command'][-1])
         self.assertNotIn(token, json.dumps(self.subject.setup_status()))
+
+    def test_setup_rejects_invalid_assigned_port_before_saving_connection(self):
+        self.subject = self.supervisor()
+        with patch.object(onboarding, 'run_command', side_effect=self.fake_runner([], assigned_port=True)), \
+                patch.object(onboarding.shutil, 'which', return_value='/usr/bin/go'), \
+                self.assertRaisesRegex(ProviderError, '^invalid_setup_response$'):
+            self.subject.setup.install(onboarding.validate_request(REQUEST))
+        self.assertFalse(Path(self.config['relay_state_file']).exists())
+        self.assertNotIn('remote', private_json(self.path))
 
     def test_ssh_setup_needs_no_github_cli_credentials_or_codespace_configuration(self):
         self.subject = self.supervisor()
@@ -306,14 +330,12 @@ class RemoteInstallerTest(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get('DELTARELAY_RECOVERY_TEST_BINARY'), 'set DELTARELAY_RECOVERY_TEST_BINARY for the real installer test')
 class RealInstallerTest(RemoteInstallerTest):
-    def test_real_relay_starts_and_resume_preserves_identity(self):
-        self.files['deltarelay'] = Path(os.environ['DELTARELAY_RECOVERY_TEST_BINARY']).read_bytes()
-        self.files['recover_relay.py'] = (PROJECT / 'deploy/recover_relay.py').read_bytes()
-        self.files['upstreams.json'] = (PROJECT / 'configs/upstreams.json').read_bytes()
-        with socket.socket() as listener:
-            listener.bind(('127.0.0.1', 0))
-            port = listener.getsockname()[1]
+    def real_files(self):
+        return {**self.files, 'deltarelay': Path(os.environ['DELTARELAY_RECOVERY_TEST_BINARY']).read_bytes(),
+                'recover_relay.py': (PROJECT / 'deploy/recover_relay.py').read_bytes(),
+                'upstreams.json': (PROJECT / 'configs/upstreams.json').read_bytes()}
 
+    def track_children(self):
         popen = subprocess.Popen
 
         def track(*args, **kwargs):
@@ -331,9 +353,84 @@ class RealInstallerTest(RemoteInstallerTest):
             self.addCleanup(stop_relay)
             return child
 
-        with patch.object(subprocess, 'Popen', side_effect=track):
-            result = install_relay.install(self.root, IDENTITY, port, archive(self.files))
+        return patch.object(subprocess, 'Popen', track)
+
+    def test_real_relay_starts_and_resume_preserves_identity(self):
+        files = self.real_files()
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            port = listener.getsockname()[1]
+        with self.track_children():
+            result = install_relay.install(self.root, IDENTITY, port, archive(files))
             pid = (self.root / 'server.pid').read_bytes()
             self.assertEqual(result['state_id'], IDENTITY)
-            install_relay.install(self.root, IDENTITY, port, archive(self.files))
+            install_relay.install(self.root, IDENTITY, port, archive(files))
             self.assertEqual((self.root / 'server.pid').read_bytes(), pid)
+
+    def test_concurrent_ssh_installs_bind_distinct_ports_and_keep_separate_data(self):
+        first = self.real_files()
+        second = {**first, 'relay.token': b'second-private-token\n'}
+        other_root, other_identity = self.parent / 'second-deployment', 'b' * 64
+        body = self.parent / 'test-body.json'
+        body.write_text('{"test":"same body sent to two different relays"}')
+
+        def sync(root, port):
+            command = [str(root / 'deltarelay'), 'sync', '--input', str(body),
+                       '--server', f'http://127.0.0.1:{port}', '--token-file', str(root / 'relay.token'),
+                       '--state-dir', str(root / 'client-state')]
+            result = subprocess.run(command, capture_output=True, check=True, timeout=10)
+            return json.loads(result.stdout)['uploaded_chunks']
+
+        with socket.socket() as occupied, self.track_children():
+            occupied.bind(('127.0.0.1', 0))
+            occupied.listen()
+            preferred = occupied.getsockname()[1]
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                one = pool.submit(install_relay.install, self.root, IDENTITY, preferred, archive(first), auto_port=True)
+                two = pool.submit(install_relay.install, other_root, other_identity, preferred, archive(second), auto_port=True)
+                first_result, second_result = one.result(timeout=15), two.result(timeout=15)
+            port, other_port = first_result['remote_port'], second_result['remote_port']
+            self.assertEqual(len({preferred, port, other_port}), 3)
+            self.assertLessEqual(abs(port - preferred), 8)
+            self.assertLessEqual(abs(other_port - preferred), 8)
+            for root, identity in ((self.root, IDENTITY), (other_root, other_identity)):
+                self.assertEqual(root.stat().st_mode & 0o777, 0o700)
+                self.assertEqual((root / 'relay.token').stat().st_mode & 0o777, 0o600)
+                self.assertEqual(json.loads((root / 'cache/mailbox/identity.json').read_text()), identity)
+            self.assertGreater(sync(self.root, port), 0)
+            self.assertEqual(sync(self.root, port), 0)
+            self.assertGreater(sync(other_root, other_port), 0, 'the other relay must have a cold cache')
+            with self.assertRaisesRegex(ValueError, 'already exists'):
+                install_relay.install(self.root, other_identity, preferred, archive(second), auto_port=True)
+            first_pid = (self.root / 'server.pid').read_bytes()
+            second_pid = (other_root / 'server.pid').read_bytes()
+            self.assertEqual(install_relay.install(self.root, IDENTITY, preferred, archive(first), auto_port=True), first_result)
+            self.assertEqual((self.root / 'server.pid').read_bytes(), first_pid)
+            restarted = recover_relay.restart_relay(self.root, IDENTITY, port, auto_port=True)
+            self.assertTrue(restarted['started'])
+            self.assertEqual(restarted['port'], port)
+            self.assertEqual((other_root / 'server.pid').read_bytes(), second_pid)
+            self.assertEqual(sync(self.root, port), 0)
+            self.assertEqual(sync(other_root, other_port), 0)
+
+    def test_ssh_install_uses_kernel_port_when_adjacent_ports_are_busy(self):
+        with ExitStack() as resources:
+            resources.enter_context(self.track_children())
+            occupied = resources.enter_context(socket.socket())
+            occupied.bind(('127.0.0.1', 0))
+            occupied.listen()
+            preferred = occupied.getsockname()[1]
+            step = -1 if preferred + 8 > 65535 else 1
+            blocked = range(preferred, preferred + 9 * step, step)
+            for port in list(blocked)[1:]:
+                listener = resources.enter_context(socket.socket())
+                try:
+                    listener.bind(('127.0.0.1', port))
+                except OSError as error:
+                    self.skipTest(f'Could not reserve adjacent fixture ports: {error}')
+                listener.listen()
+            result = install_relay.install(self.root, IDENTITY, preferred, archive(self.real_files()), auto_port=True)
+            self.assertNotIn(result['remote_port'], blocked)
+            record = self.root / 'cache/.listener.json'
+            self.assertEqual(record.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(private_json(record)['port'], result['remote_port'])

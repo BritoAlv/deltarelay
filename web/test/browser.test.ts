@@ -3333,6 +3333,8 @@ test("setup requirements and billing warnings follow the selected provider", asy
   page.fire(provider, "change")
   assert.equal(doc.querySelector("#setup-target-label")?.textContent, "Existing Codespace name")
   assert.equal(doc.querySelector<HTMLElement>("#setup-ssh-port-label")?.hidden, true)
+  assert.equal(doc.querySelector("#setup-remote-port-label")?.textContent, "Remote relay port")
+  assert.equal(doc.querySelector<HTMLElement>("#setup-port-detail")?.hidden, true)
   assert.match(doc.querySelector("#setup-provider-requirements")?.textContent ?? "", /authenticated GitHub CLI.*billing/)
   let confirmations = 0
   page.setConfirm((message) => {
@@ -3346,6 +3348,8 @@ test("setup requirements and billing warnings follow the selected provider", asy
   page.fire(provider, "change")
   assert.equal(doc.querySelector("#setup-target-label")?.textContent, "SSH alias or user@host")
   assert.equal(doc.querySelector<HTMLElement>("#setup-ssh-port-label")?.hidden, false)
+  assert.equal(doc.querySelector("#setup-remote-port-label")?.textContent, "Preferred remote relay port")
+  assert.equal(doc.querySelector<HTMLElement>("#setup-port-detail")?.hidden, false)
   assert.doesNotMatch(doc.querySelector("#setup-provider-requirements")?.textContent ?? "", /Codespaces|billing/)
   assert.equal(page.fetchCalls.some((call) => call.init.method === "POST"), false)
   system.destroy()

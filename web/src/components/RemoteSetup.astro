@@ -9,10 +9,11 @@ import Icon from "./Icon.astro"
     <label><span id="setup-target-label">SSH alias or user@host</span><input id="setup-target" name="target" type="text" maxlength="255" autocomplete="off" required /></label>
     <label>New remote directory<input id="setup-directory" name="remote_directory" type="text" value="~/.local/share/deltarelay" maxlength="512" autocomplete="off" required /></label>
     <label id="setup-ssh-port-label">SSH port<input id="setup-ssh-port" name="ssh_port" type="number" value="22" min="1" max="65535" required /></label>
-    <label>Remote relay port<input id="setup-remote-port" name="remote_port" type="number" value="8787" min="1024" max="65535" required /></label>
+    <label><span id="setup-remote-port-label">Preferred remote relay port</span><input id="setup-remote-port" name="remote_port" type="number" value="8787" min="1024" max="65535" required /></label>
     <div><button id="setup-submit" class="button" type="submit" disabled>Set up remote host…</button></div>
   </form>
   <p class="control-detail setup-provider-detail"><span id="setup-provider-icon"><Icon name="terminal" size={16} /></span><span id="setup-provider-requirements">SSH requires an existing key/agent and trusted host key. No GitHub account or CLI is required.</span></p>
+  <p id="setup-port-detail" class="control-detail">If the preferred port is in use, SSH setup finds a free port and configures the tunnel automatically.</p>
   <p class="control-detail">Remote Linux amd64/arm64 with Python 3 and local Go are required. No sudo, public listener, machine creation, or model request.</p>
   <p class="control-detail">Existing deployments are never overwritten. An interrupted setup can only resume the same selected destination; credentials and identity are retained.</p>
   <p id="setup-detail" class="control-detail" role="status">Waiting for fresh setup status…</p>

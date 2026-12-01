@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -10,9 +11,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 
+	"deltarelay/internal/fsx"
 	"deltarelay/internal/mailbox"
 	"deltarelay/internal/protocol"
 	"deltarelay/internal/server"
@@ -20,10 +23,18 @@ import (
 	"deltarelay/internal/upstream"
 )
 
+const nearbyRelayPorts = 8
+
+type relayListenerRecord struct {
+	Port int `json:"port"`
+	PID  int `json:"pid"`
+}
+
 func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	listen := flags.String("listen", defaultServeListen, "listen address; loopback is safe for an SSH tunnel")
+	autoPort := flags.Bool("auto-port", false, "select and save a free loopback port on first start (for SSH setup)")
 	directory := flags.String("data", defaultDataDirectory, "private persistent cache directory")
 	maxBody := flags.Int64("max-body-bytes", protocol.DefaultMaxBodySize, "maximum reconstructed body size")
 	concurrent := flags.Int("concurrency", server.DefaultMaxConcurrent, "maximum concurrent authenticated requests")
@@ -48,6 +59,14 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 	if flags.NArg() != 0 || (*cert == "") != (*key == "") {
 		return errors.New("unexpected arguments or incomplete TLS certificate/key pair")
+	}
+	var preferredPort int
+	if *autoPort {
+		host, port, err := net.SplitHostPort(*listen)
+		preferredPort, _ = strconv.Atoi(port)
+		if err != nil || host != "127.0.0.1" || preferredPort < 1024 || preferredPort > 65535 {
+			return errors.New("--auto-port requires --listen 127.0.0.1:PORT with a port from 1024 to 65535")
+		}
 	}
 	// CLI flags are always explicit values, unlike constructor zero values that
 	// select a documented default. Keep early errors for invalid limits.
@@ -81,16 +100,99 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		return err
 	}
 	defer handler.Close()
+	address := *listen
+	// Match net/http's default service port for an explicitly empty address.
+	if address == "" {
+		address = ":http"
+		if *cert != "" {
+			address = ":https"
+		}
+	}
+	listener, err := listenForRelay(address, storage.Directory(), preferredPort)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
 	srv := &http.Server{
-		Addr: *listen, Handler: handler, ReadHeaderTimeout: 10 * time.Second,
+		Addr: listener.Addr().String(), Handler: handler, ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 16 << 10,
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
-	fmt.Fprintf(stderr, "deltarelay listening on %s (persistent store: %s)\n", *listen, *directory)
+	fmt.Fprintf(stderr, "deltarelay listening on %s (persistent store: %s)\n", srv.Addr, *directory)
 	return runHTTPServer(ctx, srv, 10*time.Second, func() error {
 		if *cert != "" {
-			return srv.ListenAndServeTLS(*cert, *key)
+			return srv.ServeTLS(listener, *cert, *key)
 		}
-		return srv.ListenAndServe()
+		return srv.Serve(listener)
 	})
+}
+
+// Called under the data directory lock. Publish the actual bound port without
+// releasing the socket, and reuse it so recovery keeps the same tunnel target.
+func listenForRelay(address, directory string, preferredPort int) (net.Listener, error) {
+	if preferredPort == 0 {
+		return net.Listen("tcp", address)
+	}
+	path := filepath.Join(directory, ".listener.json")
+	record, err := readRelayListenerRecord(path)
+	var listener net.Listener
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		listener, err = listenNearby(preferredPort)
+	case err == nil:
+		listener, err = net.Listen("tcp4", "127.0.0.1:"+strconv.Itoa(record.Port))
+		if errors.Is(err, syscall.EADDRINUSE) {
+			return nil, fmt.Errorf("assigned relay port %d is already in use: %w", record.Port, err)
+		}
+	default:
+		return nil, err
+	}
+	if err != nil {
+		return nil, err
+	}
+	record = relayListenerRecord{Port: listener.Addr().(*net.TCPAddr).Port, PID: os.Getpid()}
+	if err := fsx.WriteJSON(path, record); err != nil {
+		listener.Close()
+		return nil, err
+	}
+	return listener, nil
+}
+
+func readRelayListenerRecord(path string) (relayListenerRecord, error) {
+	var record relayListenerRecord
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return record, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return record, err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 4096 {
+		return record, errors.New("invalid private relay listener record")
+	}
+	data, err := io.ReadAll(io.LimitReader(file, 4097))
+	if err != nil {
+		return record, err
+	}
+	if json.Unmarshal(data, &record) != nil || record.Port < 1024 || record.Port > 65535 || record.PID <= 1 {
+		return record, errors.New("invalid relay listener record")
+	}
+	return record, nil
+}
+
+func listenNearby(preferredPort int) (net.Listener, error) {
+	step := 1
+	if preferredPort+nearbyRelayPorts > 65535 {
+		step = -1
+	}
+	for offset := 0; offset <= nearbyRelayPorts; offset++ {
+		port := preferredPort + step*offset
+		listener, err := net.Listen("tcp4", "127.0.0.1:"+strconv.Itoa(port))
+		if err == nil || !errors.Is(err, syscall.EADDRINUSE) {
+			return listener, err
+		}
+	}
+	return net.Listen("tcp4", "127.0.0.1:0")
 }

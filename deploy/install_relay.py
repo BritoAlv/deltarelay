@@ -60,7 +60,7 @@ def sync_directory(path):
         os.close(fd)
 
 
-def inspect_root(root, expected, port):
+def inspect_root(root, expected, port, *, auto_port=False):
     if not re.fullmatch(r'[a-f0-9]{64}', expected) or not 1024 <= port <= 65535:
         raise ValueError('Invalid setup identity or port')
     root = root.expanduser().absolute()
@@ -70,7 +70,10 @@ def inspect_root(root, expected, port):
     for parent in (*reversed(root.parents), root):
         if parent.is_symlink():
             raise ValueError('Symlinked deployment paths are not accepted')
-    marker = json.dumps({'version': 1, 'state_id': expected, 'port': port}).encode()
+    setup = {'version': 1, 'state_id': expected, 'port': port}
+    if auto_port:
+        setup['auto_port'] = True
+    marker = json.dumps(setup).encode()
     if root.exists():
         private_directory(root)
         try:
@@ -82,14 +85,14 @@ def inspect_root(root, expected, port):
     return root, marker
 
 
-def install(root, expected, port, payload):
-    root, marker = inspect_root(root, expected, port)
+def install(root, expected, port, payload, *, auto_port=False):
+    root, marker = inspect_root(root, expected, port, auto_port=auto_port)
     try:
         root.mkdir(mode=0o700, parents=True)
         sync_directory(root.parent)
     except FileExistsError:
         # A concurrent creator must pass the same verification as a resume.
-        inspect_root(root, expected, port)
+        inspect_root(root, expected, port, auto_port=auto_port)
     private_directory(root)
     lock_fd = os.open(root / '.setup.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     with os.fdopen(lock_fd, 'r+') as lock:
@@ -117,8 +120,17 @@ def install(root, expected, port, payload):
         spec = importlib.util.spec_from_file_location('installed_recovery', root / 'recover_relay.py')
         recovery = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(recovery)
-        result = recovery.ensure_relay(root, expected, port)
-        return {'state_id': result['state_id'], 'root': str(root)}
+        fd = os.open(root / '.recovery.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'r+') as recovery_lock:
+            fcntl.flock(recovery_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if auto_port:
+                result = recovery.ensure_relay(root, expected, port, auto_port=True)
+            else:
+                result = recovery.ensure_relay(root, expected, port)
+        response = {'state_id': result['state_id'], 'root': str(root)}
+        if auto_port:
+            response['remote_port'] = result['port']
+        return response
 
 
 def main():
@@ -126,15 +138,17 @@ def main():
     parser.add_argument('--root', required=True, type=Path)
     parser.add_argument('--expected-state-id', required=True)
     parser.add_argument('--port', required=True, type=int)
+    parser.add_argument('--auto-port', action='store_true', help='select an available loopback port')
     parser.add_argument('--check', action='store_true', help='read-only destination and platform check')
     args = parser.parse_args()
     os.umask(0o077)
     try:
         if args.check:
-            root, _ = inspect_root(args.root, args.expected_state_id, args.port)
+            root, _ = inspect_root(args.root, args.expected_state_id, args.port, auto_port=args.auto_port)
             print(json.dumps({'system': platform.system(), 'machine': platform.machine(), 'root': str(root)}))
         else:
-            print(json.dumps(install(args.root, args.expected_state_id, args.port, sys.stdin.buffer)))
+            print(json.dumps(install(args.root, args.expected_state_id, args.port, sys.stdin.buffer,
+                                     auto_port=args.auto_port)))
     except Exception as error:
         # Diagnostics stay in the private journal and map. Never include stdin.
         print(f'Remote setup failed: {type(error).__name__}: {error}', file=sys.stderr)

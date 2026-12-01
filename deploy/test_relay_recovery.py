@@ -46,7 +46,7 @@ class ProfileTest(FixtureTest):
             'recover_relay.py', '--root', '~', '--expected-state-id', IDENTITY,
         ]):
             self.assertEqual(remote.main(), 0)
-        ensure.assert_called_once_with(self.root, IDENTITY, 18787)
+        ensure.assert_called_once_with(self.root, IDENTITY, 18787, auto_port=False)
 
     def test_missing_or_changed_identity_never_initializes_store(self):
         with self.assertRaises(remote.RecoveryError):

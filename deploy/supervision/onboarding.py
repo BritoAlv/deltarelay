@@ -168,10 +168,13 @@ class RemoteSetup:
 
     def install(self, request):
         project = Path(self.config['setup']['project'])
-        pending = private_json(self.pending) if self.pending.exists() else {'request': request, 'state_id': secrets.token_hex(32)}
+        pending = private_json(self.pending) if self.pending.exists() else {
+            'request': request, 'state_id': secrets.token_hex(32), 'auto_port': request['provider'] == 'ssh',
+        }
         if pending['request'] != request:
             raise ProviderError('setup_target_locked')
         expected = pending['state_id']
+        auto_port = pending.get('auto_port', False)
         token = token_file(Path(self.config['relay_token_file']))
         # Register a newly generated secret before any subprocess can emit it.
         self.journal.redact.add(token)
@@ -196,6 +199,8 @@ class RemoteSetup:
         helper = (project / 'deploy/install_relay.py').read_text()
         command = ['python3', '-c', helper, '--root', request['remote_directory'],
                    '--expected-state-id', expected, '--port', str(request['remote_port'])]
+        if auto_port:
+            command.append('--auto-port')
         machine = json.loads(run([*prefix, shlex.join([*command, '--check'])], timeout=30))
         arch = {'x86_64': 'amd64', 'aarch64': 'arm64', 'arm64': 'arm64'}.get(machine.get('machine'))
         if machine.get('system') != 'Linux' or not arch:
@@ -231,8 +236,17 @@ class RemoteSetup:
             raise ProviderError('invalid_setup_response')
         root = result['root']
         if request['provider'] == 'ssh':
+            port = request['remote_port']
+            if auto_port:
+                port = result.get('remote_port')
+                if type(port) is not int or not 1024 <= port <= 65535:
+                    raise ProviderError('invalid_setup_response')
+                provider_config['remote_port'] = port
+                self.journal.write('event', f'Assigned remote relay port: {port}', component='setup')
             arguments = ['python3', root + '/recover_relay.py', '--root', root,
-                         '--expected-state-id', expected, '--port', str(request['remote_port'])]
+                         '--expected-state-id', expected, '--port', str(port)]
+            if auto_port:
+                arguments.append('--auto-port')
             provider_config.update(relay_state_file=root + '/cache/mailbox/identity.json',
                                    start_command=arguments, restart_command=[*arguments, '--restart'])
         else:
