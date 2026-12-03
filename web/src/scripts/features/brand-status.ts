@@ -2,7 +2,9 @@ import type { SystemStatus } from "../../lib/system.js"
 
 export type BrandStatus = "connected" | "recovering" | "stopped" | "disconnected" | "unknown"
 
-export function brandStatus(system: SystemStatus | null, stale: boolean): BrandStatus {
+type BrandObservation = Pick<SystemStatus, "error" | "recovery" | "relay_state" | "remote">
+
+export function brandStatus(system: BrandObservation | null, stale: boolean): BrandStatus {
   if (!system || stale || system.error) return "unknown"
   if (system.recovery.busy) return "recovering"
   if (system.relay_state === "connected") return "connected"
@@ -11,7 +13,7 @@ export function brandStatus(system: SystemStatus | null, stale: boolean): BrandS
   return "disconnected"
 }
 
-export function renderBrandStatus(doc: Document, system: SystemStatus | null, stale: boolean): void {
+export function renderBrandStatus(doc: Document, system: BrandObservation | null, stale: boolean): void {
   const status = brandStatus(system, stale)
   const label = status === "unknown" ? "Status unavailable" : status[0]!.toUpperCase() + status.slice(1)
   const brand = doc.querySelector<HTMLAnchorElement>(".brand")

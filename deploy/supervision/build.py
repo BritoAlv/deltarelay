@@ -16,7 +16,7 @@ def needs_build(output, sources):
     return any(path.is_file() and path.stat().st_mtime_ns > built for path in sources)
 
 
-def prepare_build(project, report=None):
+def prepare_build(project, report=None, *, dashboard=True):
     def emit(message):
         if report is None:
             print(message, flush=True)
@@ -33,7 +33,7 @@ def prepare_build(project, report=None):
     if needs_build(binary, go_sources) or not os.access(binary, os.X_OK):
         if shutil.which('go') is None:
             raise RecoveryError('Go is required to build bin/deltarelay; build it locally before startup')
-        emit('Building the local dashboard binary (Go, offline)')
+        emit('Building the local DeltaRelay binary (Go, offline)')
         binary.parent.mkdir(parents=True, exist_ok=True)
         fd, name = tempfile.mkstemp(prefix='.dashboard-build-', dir=binary.parent)
         os.close(fd)
@@ -46,6 +46,9 @@ def prepare_build(project, report=None):
             os.replace(temporary, binary)
         finally:
             temporary.unlink(missing_ok=True)
+
+    if not dashboard:
+        return binary, assets
 
     web_sources = [project / name for name in (
         'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc',

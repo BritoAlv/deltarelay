@@ -1,5 +1,6 @@
 """Exercise dashboard power controls through the real HTTP and provider stack, offline."""
 
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -126,10 +127,40 @@ class DashboardRecoveryTest(unittest.TestCase):
         origin = f'http://127.0.0.1:{dashboard_port}'
         gateway_url = f'http://127.0.0.1:{gateway_port}'
         control_socket = root / 'control/supervisor.sock'
-        subject = Supervisor({
+        expiry = int(time.time() * 1000) + 3_600_000
+        meter = {'percent': 12.5, 'limited': False, 'resetsAt': expiry}
+
+        class OpenCodeHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == '/api/credential':
+                    value = {'data': [{'active': True, 'id': 'fixture-credential', 'integrationID': 'openai',
+                                       'value': {'type': 'oauth', 'expires': expiry, 'access': 'fixture-oauth-secret'}}]}
+                elif self.path == '/api/integration/openai':
+                    value = {'data': {'connections': []}}
+                elif self.path == '/api/experimental/usage/limits':
+                    value = {'data': {'go': {key: meter for key in ('rolling', 'weekly', 'monthly')}}}
+                else:
+                    self.send_error(404)
+                    return
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.end_headers()
+                self.wfile.write(json.dumps(value).encode())
+
+            def log_message(self, *_):
+                pass
+
+        opencode = ThreadingHTTPServer(('127.0.0.1', 0), OpenCodeHandler)
+        threading.Thread(target=opencode.serve_forever, daemon=True).start()
+        self.addCleanup(opencode.server_close)
+        self.addCleanup(opencode.shutdown)
+        service = private('opencode.json', json.dumps({'url': f'http://127.0.0.1:{opencode.server_port}',
+                                                     'password': 'fixture-opencode-password'}))
+        config = {
             'version': 1, 'profile': str(root), 'relay_url': relay_url,
             'gateway_url': gateway_url, 'relay_token_file': str(relay_token),
             'local_token_file': str(local_token), 'relay_state_file': str(pin),
+            'opencode_service_file': str(service), 'gate_default': False,
             'remote': {'command': [sys.executable, '-B', str(plugin)], 'config_file': str(provider)},
             'components': {
                 'gateway': {'command': [binary, 'gateway', '--listen', f'127.0.0.1:{gateway_port}',
@@ -142,7 +173,9 @@ class DashboardRecoveryTest(unittest.TestCase):
                                           '--control-socket', str(control_socket), '--assets='],
                               'pid_file': str(root / 'dashboard.pid'), 'port': dashboard_port},
             },
-        })
+        }
+        config_file = private('supervisor.json', json.dumps(config))
+        subject = Supervisor(config)
 
         def cleanup():
             subject.stop.set()
@@ -154,9 +187,20 @@ class DashboardRecoveryTest(unittest.TestCase):
 
         self.addCleanup(cleanup)
 
-        def get(path):
-            with opener.open(origin + path, timeout=5) as response:
+        def get(path, *, versioned=False):
+            headers = {'X-DeltaRelay-System-Version': '1'} if versioned else {}
+            with opener.open(urllib.request.Request(origin + path, headers=headers), timeout=5) as response:
                 return json.load(response)
+
+        def cli(*args, json_output=True):
+            entry = Path(__file__).resolve().parents[1] / 'deltarelay'
+            command = [sys.executable, '-B', str(entry), *args, '--config', str(config_file)]
+            if json_output:
+                command.append('--json')
+            result = subprocess.run(command,
+                                    capture_output=True, check=False, timeout=20)
+            self.assertEqual(result.returncode, 0, result.stderr.decode())
+            return json.loads(result.stdout) if json_output else result.stdout.decode()
 
         def wait_status(predicate):
             deadline = time.monotonic() + 15
@@ -188,13 +232,50 @@ class DashboardRecoveryTest(unittest.TestCase):
             server.supervisor = subject
             threading.Thread(target=server.serve_forever, daemon=True).start()
             self.addCleanup(server.shutdown)
-            subject.update_settings({'auto_reconnect': False, 'auto_wake': False})
+            saved_settings = {'auto_reconnect': False, 'auto_wake': False}
+            subject.update_settings(saved_settings)
             saved = {path: path.read_bytes() for path in (pin, relay_token, local_token, subject.directory / 'settings.json')}
-            subject.start_component('dashboard')
+            subject.state.set_dashboard_enabled(False)
             subject.start_component('gateway')
             subject.tick()
+            self.assertFalse(cli('status')['dashboard_enabled'])
+            self.assertNotIn('dashboard', subject.processes.children)
+            headless = cli('health')
+            self.assertEqual(headless['contract_version'], 1)
+            self.assertEqual(headless['diagnostics']['state'], 'ready')
+            self.assertEqual(headless['network']['remote']['host_state'], 'stopped')
+            diagnostics = headless['diagnostics']['snapshot']
+            self.assertGreater(diagnostics['gateway']['concurrency'], 0)
+            self.assertNotIn('sessions', diagnostics['history'])
+            self.assertEqual(headless['auth']['state'], 'valid')
+            self.assertEqual(headless['go_usage']['allowance']['rolling']['percent'], 12.5)
+            for secret in ('fixture-local-token', 'fixture-oauth-secret', 'fixture-opencode-password', 'fixture-credential'):
+                self.assertNotIn(secret, json.dumps(headless))
+            operation = cli('component', 'restart', 'gateway', '--yes', '--wait')
+            self.assertEqual(operation['status'], 'completed')
+            self.assertNotIn('dashboard', subject.processes.children)
+
+            subject.start_component('dashboard')
             initial = wait_status(lambda status: status['remote']['host_state'] == 'stopped')
             self.assertEqual(initial['relay_state'], 'unreachable')
+            current = get('/api/system', versioned=True)
+            self.assertEqual(current['last_operation']['id'], operation['id'])
+            self.assertEqual(current['last_operation']['status'], 'completed')
+            self.assertEqual(get('/api/system/operations/' + operation['id'])['status'], 'completed')
+            web_health = get('/api/system/health')
+            self.assertEqual(web_health['diagnostics']['snapshot']['providers'], diagnostics['providers'])
+            self.assertEqual(web_health['auth'], headless['auth'])
+            self.assertEqual(web_health['go_usage'], headless['go_usage'])
+            settings = urllib.request.Request(origin + '/api/system/settings', method='POST',
+                                              data=b'{"auto_reconnect":true}',
+                                              headers={'Origin': origin, 'Content-Type': 'application/json',
+                                                       'X-DeltaRelay-Control': current['csrf_token'],
+                                                       'X-DeltaRelay-System-Version': '1'})
+            with opener.open(settings, timeout=5) as response:
+                self.assertEqual(json.load(response)['settings'], {'auto_reconnect': True, 'auto_wake': False})
+            self.assertEqual(cli('settings')['settings'], {'auto_reconnect': True, 'auto_wake': False})
+            cli('settings', '--auto-reconnect', 'off')
+            self.assertEqual(get('/api/system', versioned=True)['settings'], saved_settings)
             self.assertEqual(action('remote', 'wake', confirmed=False)[0], 409)
             self.assertEqual(state.read_text(), 'stopped')
             gateway_pid = subject.processes.children['gateway'].pid
@@ -207,7 +288,7 @@ class DashboardRecoveryTest(unittest.TestCase):
                 self.assertEqual(status['relay_state'], 'connected')
                 self.assertIsNotNone(status['recovery']['last_connected_at'])
                 self.assertTrue(get('/api/dashboard')['relay']['reachable'])
-                self.assertEqual(status['settings'], {'auto_reconnect': False, 'auto_wake': False})
+                self.assertEqual(status['settings'], saved_settings)
                 self.assertEqual(action('all', 'recover', confirmed=False), (202, {'accepted': True}))
                 status = wait_status(lambda status: not status['recovery']['busy'])
                 self.assertEqual(status['recovery']['last_error'], '')
@@ -228,4 +309,12 @@ class DashboardRecoveryTest(unittest.TestCase):
             self.assertEqual(calls.count('tunnel'), 2)
             self.assertNotIn('relay.ensure', calls)
             self.assertNotIn('relay.restart', calls)
+
+            # The supervisor remains the only required control process.
+            subject.state.set_dashboard_enabled(False)
+            subject.stop_component('dashboard')
+            self.assertIn('Remote shutdown confirmed', cli('stop', '--yes', json_output=False))
+            self.assertEqual(cli('resume', '--yes', '--wait')['status'], 'completed')
+            self.assertIsNotNone(subject.processes.children['dashboard'].poll())
+            self.assertEqual(cli('status')['connection'], 'connected')
             server.shutdown()

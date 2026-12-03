@@ -55,7 +55,62 @@ func decodeSupervisorStatus(data []byte) (SystemStatus, bool) {
 			return SystemStatus{}, false
 		}
 	}
+	if state.ContractVersion != 0 && !validSystemContract(state) {
+		return SystemStatus{}, false
+	}
 	return state, true
+}
+
+func validSystemOperation(value *SystemOperation) bool {
+	return value != nil && recoveryOperationID.MatchString(value.ID) && requestID.MatchString(value.RequestID) &&
+		(value.Target == "all" || topologyIDs[value.Target]) &&
+		oneOf(value.Action, "start", "stop", "restart", "recover", "wake", "open", "setup") &&
+		oneOf(value.Status, "accepted", "running", "completed", "failed", "interrupted") && safeCode.MatchString(value.Error)
+}
+
+func validSystemRule(value SystemRule) bool {
+	return value.Available == (value.Reason == "") && safeCode.MatchString(value.Reason)
+}
+
+func validSettingsRules(rules map[string]SystemRule) bool {
+	reconnect, a := rules["auto_reconnect"]
+	wake, b := rules["auto_wake"]
+	return a && b && len(rules) == 2 && validSystemRule(reconnect) && validSystemRule(wake)
+}
+
+func decodeSystemSettings(data []byte) (SystemSettings, bool) {
+	var result SystemSettings
+	root := statusFields(data, "contract_version", "settings", "settings_availability")
+	ok := root != nil && statusFields(root["settings"], "auto_reconnect", "auto_wake") != nil &&
+		json.Unmarshal(data, &result) == nil && result.ContractVersion == 1 && validSettingsRules(result.SettingsAvailability)
+	return result, ok
+}
+
+func validSystemContract(state SystemStatus) bool {
+	if state.ContractVersion != 1 || state.DashboardEnabled == nil || state.Topology == nil ||
+		!oneOf(state.Connection, "connected", "remote_stopped", "no_internet", "vps_unreachable", "unknown") ||
+		!validSettingsRules(state.SettingsAvailability) || len(state.ActionAvailability) > len(topologyIDs)+1 ||
+		state.LastOperation != nil && !validSystemOperation(state.LastOperation) {
+		return false
+	}
+	system := state.ActionAvailability["all"]
+	if _, ok := system["start"]; !ok {
+		return false
+	}
+	if _, ok := system["stop"]; !ok {
+		return false
+	}
+	for target, actions := range state.ActionAvailability {
+		if target != "all" && !topologyIDs[target] || len(actions) > 5 {
+			return false
+		}
+		for action, rule := range actions {
+			if !oneOf(action, "start", "stop", "restart", "recover", "wake", "open") || !validSystemRule(rule) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func statusFields(data []byte, required ...string) map[string]json.RawMessage {

@@ -62,6 +62,18 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(binary.read_text(), 'original binary')
         self.assertEqual(list(binary.parent.glob('.dashboard-build-*')), [])
 
+    @patch.object(build.subprocess, 'run')
+    @patch.object(build.shutil, 'which', return_value=None)
+    def test_headless_start_needs_no_web_assets_or_pnpm(self, which, run):
+        binary = self.project / 'bin/deltarelay'
+        binary.parent.mkdir()
+        binary.write_text('current binary')
+        binary.chmod(0o700)
+        self.assertEqual(build.prepare_build(self.project, dashboard=False)[0], binary)
+        which.assert_not_called()
+        run.assert_not_called()
+        self.assertFalse((self.project / 'web/dist').exists())
+
     def test_symlinked_binary_is_never_replaced(self):
         target = self.project / 'target'
         target.write_text('keep')

@@ -1,4 +1,4 @@
-import type { OpenCodeSessions, Snapshot } from "./types.js"
+import type { HealthDiagnostics, OpenCodeSessions, Snapshot } from "./types.js"
 import { captureID, isCaptureStatus } from "./inspection.js"
 import { counters, nonnegativeInteger, object, optionalString, optionalTimestamp, timestamp } from "./validation.js"
 import type { TrafficRange } from "./traffic.js"
@@ -79,7 +79,7 @@ function hostUsage(value: unknown): boolean {
 
 // Reject incompatible/partial diagnostics rather than quietly showing false 0s.
 export function isSnapshot(value: unknown): value is Snapshot {
-  if (!object(value) || value.version !== 1 || !timestamp(value.collected_at)) return false
+  if (!object(value)) return false
   if (value.requests_paged !== undefined && typeof value.requests_paged !== "boolean") return false
   if (value.inspection !== undefined && !isCaptureStatus(value.inspection)) return false
   if (value.overview !== undefined) {
@@ -89,18 +89,7 @@ export function isSnapshot(value: unknown): value is Snapshot {
       !["hourly", "daily", "requests"].includes(String(summary.source)) || !nonnegativeInteger(summary.coverage_start) || typeof summary.incomplete !== "boolean" || typeof summary.incomplete_sessions !== "boolean" ||
       !summary.points.every((point) => object(point) && counters(point, ["at", "end", "requests", "failed", "cancelled", "body", "encoded", "reused", "uploadedChunkBytes", "response", "duration"]))) return false
   }
-  const { gateway, relay, history, providers } = value
-  if (!object(gateway) || !counters(gateway, ["active", "concurrency", "pending_cancellations"]) || !timestamp(gateway.started_at) || !optionalString(gateway.control_error)) return false
-  if (!object(relay) || typeof relay.reachable !== "boolean" || !counters(relay, ["latency_ms"]) || !object(relay.health)) return false
-  if (!counters(relay.health, ["version", "cache_bytes", "max_cache_bytes", "response_storage_bytes", "max_response_storage_bytes", "pending_cancellations"]) || typeof relay.health.forwarding !== "boolean" || typeof relay.health.state_id !== "string" || !optionalString(relay.health.control_error)) return false
-  const process = relay.health.process
-  if (process !== undefined) {
-    if (!object(process)) return false
-    if (process.rss_bytes !== undefined && !nonnegativeInteger(process.rss_bytes)) return false
-    const cpu = process.cpu_percent
-    if (cpu !== undefined && (typeof cpu !== "number" || !Number.isFinite(cpu) || cpu < 0)) return false
-  }
-  if (relay.health.host_usage !== undefined && !hostUsage(relay.health.host_usage)) return false
+  const history: unknown = value.history
   if (!object(history) || history.version !== 1 || !hostLabel(history.host) || !timestamp(history.since) || !object(history.totals) || !counters(history.totals, totalKeys) || !optionalLegacy(history.totals)) return false
   if (outcomes(history.totals) > (history.totals.requests as number)) return false
   if (history.host_totals !== undefined) {
@@ -114,7 +103,24 @@ export function isSnapshot(value: unknown): value is Snapshot {
   const requestLimit = history.request_limit as number
   if (!Array.isArray(history.sessions) || sessionLimit > 0 && history.sessions.length > sessionLimit || !history.sessions.every(session)) return false
   if (!Array.isArray(history.recent_requests) || requestLimit > 0 && history.recent_requests.length > requestLimit || !history.recent_requests.every(request)) return false
-  if (!traffic(history.traffic)) return false
+  return traffic(history.traffic) && isHealthDiagnostics(value)
+}
+
+export function isHealthDiagnostics(value: unknown): value is HealthDiagnostics {
+  if (!object(value) || value.version !== 1 || !timestamp(value.collected_at)) return false
+  const { gateway, relay, history, providers } = value
+  if (!object(gateway) || !counters(gateway, ["active", "concurrency", "pending_cancellations"]) || !timestamp(gateway.started_at) || !optionalString(gateway.control_error)) return false
+  if (!object(relay) || typeof relay.reachable !== "boolean" || !counters(relay, ["latency_ms"]) || !object(relay.health)) return false
+  if (!counters(relay.health, ["version", "cache_bytes", "max_cache_bytes", "response_storage_bytes", "max_response_storage_bytes", "pending_cancellations"]) || typeof relay.health.forwarding !== "boolean" || typeof relay.health.state_id !== "string" || !optionalString(relay.health.control_error)) return false
+  const process = relay.health.process
+  if (process !== undefined) {
+    if (!object(process)) return false
+    if (process.rss_bytes !== undefined && !nonnegativeInteger(process.rss_bytes)) return false
+    const cpu = process.cpu_percent
+    if (cpu !== undefined && (typeof cpu !== "number" || !Number.isFinite(cpu) || cpu < 0)) return false
+  }
+  if (relay.health.host_usage !== undefined && !hostUsage(relay.health.host_usage)) return false
+  if (!object(history) || history.host !== "" && !hostLabel(history.host) || typeof history.persistent !== "boolean" || typeof history.persistence_error !== "boolean") return false
   return Array.isArray(providers) && providers.every((p) => object(p) && typeof p.name === "string" && optionalString(p.origin) && optionalString(p.path_prefix) && counters(p, ["active", "last_status"]) && optionalString(p.last_error) && optionalTimestamp(p.last_seen))
 }
 

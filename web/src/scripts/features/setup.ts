@@ -40,8 +40,8 @@ export function mountSetup(root: HTMLElement, onRefresh: () => void, onAction: (
     message = "Submitting remote setup…"
     render()
     try {
-      await sendControl("setup", { provider: "ssh", target: target.value.trim(), remote_directory: directory.value.trim(), ssh_port: Number(sshPort.value), remote_port: Number(remotePort.value), confirmed: true }, system.csrf_token)
-      message = "Setup accepted. It continues independently even if this page closes."
+      const id = await sendControl("setup", { provider: "ssh", target: target.value.trim(), remote_directory: directory.value.trim(), ssh_port: Number(sshPort.value), remote_port: Number(remotePort.value), confirmed: true }, system.csrf_token, system.contract_version)
+      message = `Setup accepted${id ? ` (${id})` : ""}. It continues independently even if this page closes.`
       onAction()
     } catch (error) {
       message = error instanceof Error ? error.message : "Setup could not be confirmed. Refresh before retrying."

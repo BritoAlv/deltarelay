@@ -107,7 +107,7 @@ class ProfileLayoutTest(unittest.TestCase):
         events = []
         with patch.object(profiles, 'stop_local', side_effect=lambda *args: events.append('stop')), \
                 patch.object(profiles, 'point_current', side_effect=lambda *args: events.append('point')), \
-                patch.object(profiles, 'start_local', side_effect=lambda *args: events.append('start')):
+                patch.object(profiles, 'start_local', side_effect=lambda *args, **kwargs: events.append('start')):
             result = profiles.switch_profile(self.project, 'alpha', config, report=lambda _: None)
         self.assertEqual(events, ['stop', 'point', 'start'])
         self.assertEqual(result['name'], 'alpha')

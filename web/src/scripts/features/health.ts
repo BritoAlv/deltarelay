@@ -2,14 +2,17 @@ import { escapeHtml as escape } from "../../lib/html.js"
 import { providerMark } from "../../lib/provider-marks.js"
 import { facts } from "../../lib/presentation.js"
 import { bytes, duration, percentage } from "../../lib/metrics.js"
+import { healthSummary } from "../../lib/health.js"
 import { dataPhase, observationConnection, observationPhase, type DashboardViewState, type DataPhase } from "../../lib/state.js"
 import { countdown, type AllowanceMeter, type AuthStatus, type GoAccountUsage, type GoAllowance } from "../../lib/system.js"
 import type { Snapshot } from "../../lib/types.js"
 import { requiredById } from "../dom.js"
 import { readPreferences, savePreferences } from "../../lib/preferences.js"
+import { mountAuth } from "./auth.js"
 
 export interface HealthFeature {
   render(state: DashboardViewState): void
+  renderAuth(): void
 }
 
 interface ProviderView {
@@ -157,9 +160,10 @@ function usagePanel(go: GoAllowance | null, accounts: GoAccountUsage[], selected
   return `<div class="provider-usage">${allowanceContent(go, systemStale)}</div>`
 }
 
-export function mountHealth(root: HTMLElement): HealthFeature {
+export function mountHealth(root: HTMLElement, shared = false): HealthFeature {
   const cards = requiredById<HTMLElement>(root, "system-cards")
-  const auth = requiredById(root, "provider-auth")
+  const auth = requiredById<HTMLElement>(root, "provider-auth")
+  const authView = shared ? mountAuth(auth) : null
   const initialCards = cards.innerHTML
   const icons = [...cards.querySelectorAll(".system-icon")].map((icon) => icon.innerHTML)
   const setText = (id: string, value: string | number) => {
@@ -171,11 +175,12 @@ export function mountHealth(root: HTMLElement): HealthFeature {
   let activeProvider: string | null = readPreferences(root.ownerDocument, "health").provider ?? null
   let viewedGoAccount: string | null = null
   let lastState: DashboardViewState | null = null
+  let receivedAt = 0
 
   cards.addEventListener("change", (event) => {
     const input = event.target instanceof Element ? event.target.closest<HTMLInputElement>("input[data-go-account]") : null
     if (!input?.checked || !lastState) return
-    const accounts = lastState.system?.goAccounts ?? []
+    const accounts = lastState.health?.go_usage.accounts ?? lastState.system?.goAccounts ?? []
     if (!accounts.some((_, index) => goAccountKey(accounts, index) === input.dataset.goAccount)) return
     viewedGoAccount = input.dataset.goAccount ?? null
     const chooser = cards.querySelector<HTMLDetailsElement>("[data-go-account-chooser]")
@@ -250,53 +255,60 @@ export function mountHealth(root: HTMLElement): HealthFeature {
   }
 
   function renderSystem(state: DashboardViewState) {
+    if (lastState?.health !== state.health) receivedAt = Date.now()
     lastState = state
-    if (!state.snapshot) {
+    const current = state.health
+    authView?.update(current ?? null, state.stale, receivedAt, Boolean(current || state.error))
+    if (!current && !state.snapshot) {
       if (dataPhase(state) === "unavailable") renderUnavailable()
       else renderLoading()
       return
     }
     cards.setAttribute("aria-busy", "false")
     cards.dataset.phase = "ready"
-    const data = state.snapshot
-    const { gateway, relay, history } = data
-    const health = relay.health
-    const cpu = health.process?.cpu_percent
-    const rss = health.process?.rss_bytes
-    const stale = state.stale
-    const networkConnection = observationConnection(state.system)
-    const authStatus = state.system?.auth ?? null
-    const go = state.system?.go ?? null
-    const goAccounts = state.system?.goAccounts ?? []
+    const data = current ? current.diagnostics.snapshot : state.snapshot
+    const gateway = data?.gateway
+    const relay = data?.relay
+    const history = data?.history
+    const health = relay?.health
+    const cpu = health?.process?.cpu_percent
+    const rss = health?.process?.rss_bytes
+    const stale = state.stale || current?.diagnostics.state === "stale"
+    const networkConnection = current?.connection ?? observationConnection(state.system)
+    const authStatus = current?.auth ?? state.system?.auth ?? null
+    const go = current ? current.go_usage.allowance : state.system?.go ?? null
+    const goAccounts = current?.go_usage.accounts ?? state.system?.goAccounts ?? []
     if (goAccounts.length && viewedGoAccount && !goAccounts.some((_, index) => goAccountKey(goAccounts, index) === viewedGoAccount)) viewedGoAccount = null
-    const supervisor = observationPhase(state.system)
-    const controlIssue = gateway.pending_cancellations > 0 || Boolean(gateway.control_error)
-    const cacheRatio = health.max_cache_bytes > 0 ? health.cache_bytes / health.max_cache_bytes : 0
-    const responseRatio = health.max_response_storage_bytes > 0 ? health.response_storage_bytes / health.max_response_storage_bytes : 0
-    const storageIssue = Math.max(cacheRatio, responseRatio) >= .85
-    const storagePercent = relay.reachable ? Math.round(Math.min(1, Math.max(cacheRatio, responseRatio)) * 100) : 0
-    const providerIssue = data.providers.some((provider) => provider.last_status !== 499 && (provider.last_status >= 400 || provider.last_error)) || goLimited(go) || goAccounts.some(goAccountNeedsAttention)
-    const remoteStopped = !relay.reachable && networkConnection === "remote_stopped"
-    const noInternet = !relay.reachable && networkConnection === "no_internet"
-    const vpsUnreachable = !relay.reachable && networkConnection === "vps_unreachable"
-    const remoteHost = data.history.host || "Unknown"
-    const stoppedMeta = state.system?.settings?.auto_wake
+    const supervisor = current ? current.go_usage.state === "sampling" ? "loading" : "ready" : observationPhase(state.system)
+    const controlIssue = Boolean(gateway && (gateway.pending_cancellations > 0 || gateway.control_error))
+    const cacheRatio = health && health.max_cache_bytes > 0 ? health.cache_bytes / health.max_cache_bytes : 0
+    const responseRatio = health && health.max_response_storage_bytes > 0 ? health.response_storage_bytes / health.max_response_storage_bytes : 0
+    const storageIssue = current?.storage_near_capacity ?? Math.max(cacheRatio, responseRatio) >= .85
+    const storagePercent = relay?.reachable ? Math.round(Math.min(1, Math.max(cacheRatio, responseRatio)) * 100) : 0
+    const upstreams = data?.providers ?? []
+    const providerIssue = upstreams.some((provider) => provider.last_status !== 499 && (provider.last_status >= 400 || provider.last_error)) || goLimited(go) || goAccounts.some(goAccountNeedsAttention)
+    const remoteStopped = !relay?.reachable && networkConnection === "remote_stopped"
+    const noInternet = !relay?.reachable && networkConnection === "no_internet"
+    const vpsUnreachable = !relay?.reachable && networkConnection === "vps_unreachable"
+    const remoteHost = history?.host || current?.network?.remote.label || "Unknown"
+    const settings = current?.network?.settings ?? state.system?.settings
+    const stoppedMeta = settings?.auto_wake
       ? "AUTOMATIC WAKE ON"
-      : state.system?.settings?.auto_reconnect
+      : settings?.auto_reconnect
         ? "AUTO RECONNECT ON · AUTO WAKE OFF"
         : "AUTOMATIC RECOVERY OFF"
-    const summary = stale ? "Stale · last observed states below" : remoteStopped ? "Remote host stopped" : noInternet ? "No internet" : !relay.reachable ? "Remote host needs attention" : !health.forwarding ? "Forwarding is disabled" : controlIssue || storageIssue ? "Attention needed" : "Relay checks passed"
+    const summary = stale ? "Stale · last observed states below" : current ? healthSummary(current) : remoteStopped ? "Remote host stopped" : noInternet ? "No internet" : !relay?.reachable ? "Remote host needs attention" : !health?.forwarding ? "Forwarding is disabled" : controlIssue || storageIssue ? "Attention needed" : "Relay checks passed"
     setText("system-summary", summary)
     summaryElement.classList.toggle("good", !stale && summary === "Relay checks passed")
     summaryElement.classList.toggle("warning", stale || summary !== "Relay checks passed")
     const statePill = (label: string, status: string) => pill(stale ? "Stale" : label, stale ? "warning" : status)
 
-    const names = data.providers.map((provider) => provider.name)
-    const providers = data.providers.map((provider) => providerView(provider, providerLabel(provider.name, names)))
+    const names = upstreams.map((provider) => provider.name)
+    const providers = upstreams.map((provider) => providerView(provider, providerLabel(provider.name, names)))
     if (!providers.some((provider) => provider.name === "openai") && authStatus) {
       providers.push({ name: "openai", label: "openai", issue: false, status: "neutral", statusLabel: "Unobserved" })
     }
-    if (!providers.some((provider) => provider.label === "opencode-go") && (go || goAccounts.length)) {
+    if (!providers.some((provider) => provider.label === "opencode-go") && (go || goAccounts.length || current && current.go_usage.state !== "not_configured")) {
       providers.unshift({ name: "opencode", label: "opencode-go", issue: false, status: "neutral", statusLabel: "Unobserved" })
     }
     providers.sort((a, b) => providerSortRank(a) - providerSortRank(b) || a.label.localeCompare(b.label))
@@ -307,7 +319,7 @@ export function mountHealth(root: HTMLElement): HealthFeature {
     const tabs = providers.length > 1 ? `<div class="provider-tabs" role="tablist" aria-label="Providers">${providers.map((provider, index) => `<button type="button" class="provider-tab" role="tab" id="provider-tab-${index}" aria-controls="provider-panel-${index}" aria-selected="${provider.label === selected}" data-provider-tab="${escape(provider.label)}">${providerMark(provider.label)}<span class="provider-tab-label">${escape(provider.label)}</span><span class="provider-tab-dot ${tabTone(provider, authStatus, go, goAccounts)}"></span></button>`).join("")}</div>` : ""
     const panels = providers.length > 0 ? `<div class="provider-panels">${providers.map((provider, index) => {
       const origin = provider.origin ? provider.origin.replace(/^https?:\/\//, "") + (provider.pathPrefix ? ` · ${provider.pathPrefix}` : "") : ""
-      return `<section class="provider-panel" id="provider-panel-${index}" role="tabpanel" aria-labelledby="provider-tab-${index}" data-provider-panel="${escape(provider.label)}"${provider.label === selected ? "" : " hidden"}><div class="provider-panel-head"><div class="provider-name">${providerMark(provider.label)}<span class="provider-name-label">${escape(provider.label)}</span>${provider.label === "opencode-go" ? '<span class="provider-go">GO</span>' : ""}</div>${pill(stale ? "Stale" : provider.statusLabel, stale ? "warning" : provider.status)}</div>${origin ? `<div class="provider-origin">${escape(origin)}</div>` : ""}${provider.label === "opencode-go" ? usagePanel(go, goAccounts, viewedGoAccount, Boolean(state.system?.stale), supervisor) : ""}${provider.name === "openai" ? '<div id="provider-auth"></div>' : ""}</section>`
+      return `<section class="provider-panel" id="provider-panel-${index}" role="tabpanel" aria-labelledby="provider-tab-${index}" data-provider-panel="${escape(provider.label)}"${provider.label === selected ? "" : " hidden"}><div class="provider-panel-head"><div class="provider-name">${providerMark(provider.label)}<span class="provider-name-label">${escape(provider.label)}</span>${provider.label === "opencode-go" ? '<span class="provider-go">GO</span>' : ""}</div>${pill(stale ? "Stale" : provider.statusLabel, stale ? "warning" : provider.status)}</div>${origin ? `<div class="provider-origin">${escape(origin)}</div>` : ""}${provider.label === "opencode-go" ? usagePanel(go, goAccounts, viewedGoAccount, current ? state.stale || current.go_usage.state === "stale" : Boolean(state.system?.stale), supervisor) : ""}${provider.name === "openai" ? '<div id="provider-auth"></div>' : ""}</section>`
     }).join("")}</div>` : '<div class="provider-list-empty"><span class="section-meta">No upstream observations</span></div>'
 
     const oldChooser = cards.querySelector<HTMLDetailsElement>("[data-go-account-chooser]")
@@ -316,9 +328,9 @@ export function mountHealth(root: HTMLElement): HealthFeature {
     const focusedAccount = chooserFocused ? (root.ownerDocument.activeElement as HTMLElement | null)?.dataset.goAccount : undefined
     const chooserScroll = oldChooser?.querySelector(".provider-account-options")?.scrollTop ?? 0
     cards.innerHTML = `
-      <article class="system-card"><div class="system-card-top"><span class="system-icon">${icons[0]}</span>${statePill(controlIssue ? "Attention" : "Online", controlIssue ? "warning" : "good")}</div><h3>Local gateway</h3>${facts([["Request slots in use", `${gateway.active} of ${gateway.concurrency}`], ["Pending cancellations", gateway.pending_cancellations], ["Uptime", duration(Math.max(0, Date.parse(data.collected_at) - Date.parse(gateway.started_at)))]])}${gateway.control_error ? '<p class="warning">Control error</p>' : ""}</article>
-      <article class="system-card"><div class="system-card-top"><span class="system-icon">${icons[1]}</span>${statePill(remoteStopped ? "Stopped" : noInternet ? "No internet" : relay.reachable ? "Connected" : "Unreachable", remoteStopped ? "neutral" : noInternet ? "warning" : relay.reachable ? "good" : "bad")}</div><h3>Remote host connection</h3>
-        ${relay.reachable ? `<div class="remote-host-facts">${hostUsageDetails(health.host_usage, stale)}${facts([
+      <article class="system-card"><div class="system-card-top"><span class="system-icon">${icons[0]}</span>${statePill(!gateway ? current?.diagnostics.state === "sampling" ? "Loading…" : "Unavailable" : controlIssue ? "Attention" : "Online", !gateway ? "neutral" : controlIssue ? "warning" : "good")}</div><h3>Local gateway</h3>${gateway && data ? facts([["Request slots in use", `${gateway.active} of ${gateway.concurrency}`], ["Pending cancellations", gateway.pending_cancellations], ["Uptime", duration(Math.max(0, Date.parse(data.collected_at) - Date.parse(gateway.started_at)))]]) : "<p>Gateway readings are unavailable.</p>"}${gateway?.control_error ? '<p class="warning">Control error</p>' : ""}</article>
+      <article class="system-card"><div class="system-card-top"><span class="system-icon">${icons[1]}</span>${statePill(remoteStopped ? "Stopped" : noInternet ? "No internet" : relay?.reachable ? "Connected" : relay ? "Unreachable" : "Unknown", remoteStopped || !relay ? "neutral" : noInternet ? "warning" : relay.reachable ? "good" : "bad")}</div><h3>Remote host connection</h3>
+        ${relay?.reachable && health ? `<div class="remote-host-facts">${hostUsageDetails(health.host_usage, Boolean(stale))}${facts([
           ["Host", remoteHost],
           ["Health check", `${relay.latency_ms} ms`],
           ["State ID", `${health.state_id.slice(0, 14)}…`],
@@ -326,8 +338,8 @@ export function mountHealth(root: HTMLElement): HealthFeature {
           ["Relay RAM (RSS)", rss === undefined ? "—" : bytes(rss)],
         ])}</div>` : `<p>${remoteStopped ? "Remote shutdown confirmed.<br />Resume using System controls or your hosting provider." : noInternet ? "Internet connectivity from this computer failed.<br />The remote host has not been contacted." : vpsUnreachable ? "Internet is reachable, but the relay did not respond.<br />Check the relay, VPN split routes, or SSH tunnel." : "Health check failed or timed out.<br />Check relay, VPN, or SSH tunnel."}</p><p class="system-meta">HOST ${escape(remoteHost.toUpperCase())} · ${remoteStopped ? stoppedMeta : noInternet ? "CHECK LOCAL NETWORK" : "NO DIRECT FALLBACK"}</p>`}
       </article>
-      <article class="system-card"><div class="system-card-top"><span class="system-icon">${icons[2]}</span>${statePill(!relay.reachable ? "Unknown" : storageIssue ? "Near capacity" : "Available", !relay.reachable ? "neutral" : storageIssue ? "warning" : "good")}</div><h3>Storage &amp; mailbox</h3>${relay.reachable ? facts([["Cache used / limit", `${bytes(health.cache_bytes)} / ${bytes(health.max_cache_bytes)}`], ["Responses used / limit", `${bytes(health.response_storage_bytes)} / ${bytes(health.max_response_storage_bytes)}`]]) : `<p>${noInternet ? "Storage usage is unavailable.<br />Restore internet connectivity." : "Storage usage is unavailable.<br />Restore the remote host connection."}</p>`}<div class="storage-meter" role="progressbar" aria-label="Highest of cache and response-storage usage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${storagePercent}" title="Highest of cache and response-storage usage"><span style="width:${relay.reachable ? Math.min(100, Math.max(cacheRatio, responseRatio) * 100) : 0}%"></span></div>${history.persistence_error || !history.persistent ? `<p class="system-meta">${history.persistence_error ? "HISTORY SAVE FAILED" : "SESSION HISTORY IN MEMORY"}</p>` : ""}</article>
-      <article class="system-card"><div class="system-card-top"><span class="system-icon">${icons[3]}</span>${statePill(!relay.reachable ? "Unknown" : health.forwarding ? providerIssue ? "Check results" : "Enabled" : "Disabled", !relay.reachable ? "neutral" : !health.forwarding || providerIssue ? "warning" : "good")}</div><h3>Provider details</h3><p>Latest retained results, not live probes</p>${tabs}${panels}</article>`
+      <article class="system-card"><div class="system-card-top"><span class="system-icon">${icons[2]}</span>${statePill(!relay?.reachable ? "Unknown" : storageIssue ? "Near capacity" : "Available", !relay?.reachable ? "neutral" : storageIssue ? "warning" : "good")}</div><h3>Storage &amp; mailbox</h3>${relay?.reachable && health ? facts([["Cache used / limit", `${bytes(health.cache_bytes)} / ${bytes(health.max_cache_bytes)}`], ["Responses used / limit", `${bytes(health.response_storage_bytes)} / ${bytes(health.max_response_storage_bytes)}`]]) : `<p>${noInternet ? "Storage usage is unavailable.<br />Restore internet connectivity." : "Storage usage is unavailable.<br />Restore the remote host connection."}</p>`}${relay?.reachable ? `<div class="storage-meter" role="progressbar" aria-label="Highest of cache and response-storage usage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${storagePercent}" title="Highest of cache and response-storage usage"><span style="width:${Math.min(100, Math.max(cacheRatio, responseRatio) * 100)}%"></span></div>` : ""}${history && (history.persistence_error || !history.persistent) ? `<p class="system-meta">${history.persistence_error ? "HISTORY SAVE FAILED" : "SESSION HISTORY IN MEMORY"}</p>` : ""}</article>
+      <article class="system-card"><div class="system-card-top"><span class="system-icon">${icons[3]}</span>${statePill(!relay?.reachable ? "Unknown" : health?.forwarding ? providerIssue ? "Check results" : "Enabled" : "Disabled", !relay?.reachable ? "neutral" : !health?.forwarding || providerIssue ? "warning" : "good")}</div><h3>Provider details</h3><p>Latest retained results, not live probes</p>${tabs}${panels}</article>`
     cards.querySelector("#provider-auth")?.replaceWith(auth)
     const chooser = cards.querySelector<HTMLDetailsElement>("[data-go-account-chooser]")
     if (chooser) {
@@ -342,5 +354,5 @@ export function mountHealth(root: HTMLElement): HealthFeature {
     }
   }
 
-  return { render: renderSystem }
+  return { render: renderSystem, renderAuth: () => authView?.render() }
 }

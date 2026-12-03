@@ -1,5 +1,5 @@
 import { escapeHtml as escape } from "../../lib/html.js"
-import { supportsRemote, type SystemStatus } from "../../lib/system.js"
+import { controlError, supportsRemote, type SystemStatus } from "../../lib/system.js"
 import { nodePresentation, observationStale, type ComponentAction, type NodeID } from "../../lib/topology.js"
 import { readSort, sortParams, type SortState } from "../../lib/url-state.js"
 import { readViewParams, replaceViewParams } from "../../lib/preferences.js"
@@ -254,7 +254,7 @@ export function mountComponentTable(root: HTMLElement, onAction: (id: NodeID, ac
   updateSortControls()
   applyView()
   return {
-    update(system: SystemStatus | null, stale: boolean, disabled: boolean, canShutdown = false) {
+    update(system: SystemStatus | null, stale: boolean, disabled: boolean, canShutdown = false, unavailable = stale) {
       const stopped = system?.topology?.intent.system === "stopped"
       const remoteStopped = system?.topology?.intent.remote === "stopped"
       for (const row of rows) {
@@ -275,7 +275,8 @@ export function mountComponentTable(root: HTMLElement, onAction: (id: NodeID, ac
         const actions = (node?.actions ?? []).filter((action) => Object.hasOwn(actionLabels, action) && (id !== "remote" || action !== "stop" && action !== "wake" || supportsRemote(system, action === "stop" ? "host.stop" : "host.wake")))
         const started = node && ["running", "starting", "started"].includes(node.lifecycle)
         const primary = actions.includes("start") && !started ? "start" : actions.includes("recover") ? "recover" : actions.includes("wake") && node?.lifecycle === "stopped" ? "wake" : actions.includes("open") ? "open" : null
-        const signature = JSON.stringify([actions, primary, disabled, canShutdown, stopped, remoteStopped, started, node?.label])
+        const rules = system?.action_availability?.[id]
+        const signature = JSON.stringify([actions, primary, unavailable, disabled, canShutdown, stopped, remoteStopped, started, node?.label, rules])
         if (signatures.get(id) === signature) continue
         signatures.set(id, signature)
         const focused = doc.activeElement as HTMLElement | null
@@ -294,6 +295,11 @@ export function mountComponentTable(root: HTMLElement, onAction: (id: NodeID, ac
           const emergencyRemoteStop = id === "remote" && action === "stop" && canShutdown
           button.disabled = (disabled && !emergencyRemoteStop) || stoppedIntent || action === "start" && Boolean(started)
           if (stoppedIntent) button.title = "Use Start / recover system to resume the intentionally stopped stack."
+          if (system?.contract_version) {
+            const rule = rules?.[action]
+            button.disabled = unavailable || !rule?.available
+            button.title = rule?.reason ? controlError(rule.reason) : rule?.confirmation_required ? "Requires confirmation" : ""
+          }
           if (id === "remote" && action === "stop") button.id = "stop-remote"
           return button
         }

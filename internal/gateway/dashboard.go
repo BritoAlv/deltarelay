@@ -23,13 +23,8 @@ type ProviderStatus struct {
 	LastSeen   *time.Time `json:"last_seen,omitempty"`
 }
 
-type DashboardSnapshot struct {
-	RequestsPaged bool                    `json:"requests_paged,omitempty"`
-	Overview      *telemetry.RangeSummary `json:"overview,omitempty"`
-	Inspection    *inspection.Status      `json:"inspection,omitempty"`
-	Version       int                     `json:"version"`
-	CollectedAt   time.Time               `json:"collected_at"`
-	Gateway       struct {
+type GatewayDiagnostics struct {
+	Gateway struct {
 		StartedAt            time.Time `json:"started_at"`
 		Active               int64     `json:"active"`
 		Concurrency          int       `json:"concurrency"`
@@ -41,8 +36,47 @@ type DashboardSnapshot struct {
 		LatencyMS int64         `json:"latency_ms"`
 		Health    client.Health `json:"health"`
 	} `json:"relay"`
-	Providers []ProviderStatus   `json:"providers"`
-	History   telemetry.Snapshot `json:"history"`
+}
+
+type HealthSnapshot struct {
+	GatewayDiagnostics
+	Version     int                     `json:"version"`
+	CollectedAt time.Time               `json:"collected_at"`
+	Providers   []ProviderStatus        `json:"providers"`
+	History     telemetry.HistoryHealth `json:"history"`
+}
+
+type DashboardSnapshot struct {
+	GatewayDiagnostics
+	RequestsPaged bool                    `json:"requests_paged,omitempty"`
+	Overview      *telemetry.RangeSummary `json:"overview,omitempty"`
+	Inspection    *inspection.Status      `json:"inspection,omitempty"`
+	Version       int                     `json:"version"`
+	CollectedAt   time.Time               `json:"collected_at"`
+	Providers     []ProviderStatus        `json:"providers"`
+	History       telemetry.Snapshot      `json:"history"`
+}
+
+func (g *Gateway) collectDiagnostics(ctx context.Context) GatewayDiagnostics {
+	var result GatewayDiagnostics
+	result.Gateway.StartedAt, result.Gateway.Active, result.Gateway.Concurrency = g.startedAt, g.active.Load(), g.config.MaxConcurrent
+	result.Gateway.PendingCancellations, result.Gateway.ControlError = g.config.Client.ControlStatus()
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	started := time.Now()
+	health, err := g.config.Client.Health(ctx)
+	result.Relay.Reachable = err == nil && health.Version == protocol.RelayVersion
+	result.Relay.LatencyMS = time.Since(started).Milliseconds()
+	result.Relay.Health = health
+	return result
+}
+
+func (g *Gateway) diagnostics(w http.ResponseWriter, r *http.Request) {
+	result := HealthSnapshot{Version: 1, CollectedAt: time.Now().UTC(), GatewayDiagnostics: g.collectDiagnostics(r.Context())}
+	history, observations := g.history.HealthSnapshot()
+	result.History, result.Providers = history, g.providerStatuses(observations)
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(result)
 }
 
 func (g *Gateway) dashboard(w http.ResponseWriter, r *http.Request) {
@@ -56,15 +90,7 @@ func (g *Gateway) dashboard(w http.ResponseWriter, r *http.Request) {
 	if status := g.inspection.Status(); status.Enabled {
 		result.Inspection = &status
 	}
-	result.Gateway.StartedAt, result.Gateway.Active, result.Gateway.Concurrency = g.startedAt, g.active.Load(), g.config.MaxConcurrent
-	result.Gateway.PendingCancellations, result.Gateway.ControlError = g.config.Client.ControlStatus()
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-	defer cancel()
-	started := time.Now()
-	health, err := g.config.Client.Health(ctx)
-	result.Relay.Reachable = err == nil && health.Version == protocol.RelayVersion
-	result.Relay.LatencyMS = time.Since(started).Milliseconds()
-	result.Relay.Health = health
+	result.GatewayDiagnostics = g.collectDiagnostics(r.Context())
 	var providerRequests []telemetry.Request
 	if r.URL.Query().Get("compact") == "1" {
 		result.RequestsPaged = true
@@ -73,7 +99,13 @@ func (g *Gateway) dashboard(w http.ResponseWriter, r *http.Request) {
 		result.History = g.history.Snapshot()
 		providerRequests = result.History.RecentRequests
 	}
-	result.Providers = make([]ProviderStatus, 0, len(g.config.Upstreams))
+	result.Providers = g.providerStatuses(providerRequests)
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(result)
+}
+
+func (g *Gateway) providerStatuses(providerRequests []telemetry.Request) []ProviderStatus {
+	result := make([]ProviderStatus, 0, len(g.config.Upstreams))
 	seen := map[string]bool{}
 	for _, rule := range g.config.Upstreams {
 		if seen[rule.Name] {
@@ -92,10 +124,9 @@ func (g *Gateway) dashboard(w http.ResponseWriter, r *http.Request) {
 				provider.LastSeen, provider.LastStatus, provider.LastError = request.FinishedAt, request.Status, request.ErrorCode
 			}
 		}
-		result.Providers = append(result.Providers, provider)
+		result = append(result, provider)
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(result)
+	return result
 }
 
 func dashboardRange(r *http.Request) (*telemetry.RangeQuery, error) {

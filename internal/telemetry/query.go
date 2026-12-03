@@ -49,6 +49,47 @@ type RequestPage struct {
 	NextBefore uint64    `json:"next_before"`
 }
 
+type HistoryHealth struct {
+	Host             string `json:"host"`
+	Persistent       bool   `json:"persistent"`
+	PersistenceError bool   `json:"persistence_error"`
+}
+
+// HealthSnapshot reads just the persistence state and observations needed to
+// report provider health. It does not copy request or session history.
+func (r *Recorder) HealthSnapshot() (HistoryHealth, []Request) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	known := providerObservations{latest: make(map[string]Request)}
+	for _, request := range r.data.RecentRequests {
+		known.add(request)
+	}
+	return HistoryHealth{Host: r.host, Persistent: r.path != "", PersistenceError: r.data.PersistenceError}, known.requests()
+}
+
+type providerObservations struct {
+	active []Request
+	latest map[string]Request
+}
+
+func (p *providerObservations) add(request Request) {
+	if request.State == "running" {
+		p.active = append(p.active, request)
+	} else if request.FinishedAt != nil {
+		previous, ok := p.latest[request.Upstream]
+		if !ok || request.FinishedAt.After(*previous.FinishedAt) {
+			p.latest[request.Upstream] = request
+		}
+	}
+}
+
+func (p *providerObservations) requests() []Request {
+	for _, request := range p.latest {
+		p.active = append(p.active, request)
+	}
+	return p.active
+}
+
 // CompactSnapshot omits request entries and historical traffic buckets. Session
 // totals remain available to the session browser; range points are bounded to
 // 200 by the HTTP query validator.
@@ -79,8 +120,7 @@ func (r *Recorder) CompactSnapshot(query *RangeQuery, now time.Time) (Snapshot, 
 
 	// Provider status needs only running requests and the latest completion per
 	// upstream, not a copy of every retained request.
-	providers := map[string]Request{}
-	active := []Request{}
+	providers := providerObservations{latest: make(map[string]Request)}
 	var summary *RangeSummary
 	sessions, activeSessions := map[string]bool{}, map[string]bool{}
 	finished := int64(0)
@@ -100,14 +140,7 @@ func (r *Recorder) CompactSnapshot(query *RangeQuery, now time.Time) (Snapshot, 
 		}
 	}
 	for _, request := range r.data.RecentRequests {
-		if request.State == "running" {
-			active = append(active, request)
-		} else if request.FinishedAt != nil {
-			previous, ok := providers[request.Upstream]
-			if !ok || request.FinishedAt.After(*previous.FinishedAt) {
-				providers[request.Upstream] = request
-			}
-		}
+		providers.add(request)
 		if summary == nil || query.Host != "" && request.Host != query.Host {
 			continue
 		}
@@ -140,9 +173,6 @@ func (r *Recorder) CompactSnapshot(query *RangeQuery, now time.Time) (Snapshot, 
 		point.UploadedChunkBytes += request.Transfer.UploadedChunkBytes
 		point.Response += request.ResponseBytes
 		point.Duration += request.DurationMillis
-	}
-	for _, request := range providers {
-		active = append(active, request)
 	}
 	if summary != nil {
 		summary.Sessions, summary.ActiveSessions = len(sessions), len(activeSessions)
@@ -189,7 +219,7 @@ func (r *Recorder) CompactSnapshot(query *RangeQuery, now time.Time) (Snapshot, 
 		}
 		summary.IncompleteSessions = r.data.DroppedRequests > 0 || r.data.EvictedSessions > 0 || finished < total
 	}
-	return result, summary, active
+	return result, summary, providers.requests()
 }
 
 // Requests returns a bounded, newest-first page. A sequence cursor stays stable

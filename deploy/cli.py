@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 import sys
 
+import install_cli
+import system_cli
 from remote_provider import ProviderError
 from supervision.launcher import start
 from supervision.onboarding import create_config
@@ -51,7 +53,7 @@ def bounded_timeout(value):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        prog='deltarelay', description='Start or stop DeltaRelay through persistent local controls.')
+        prog='deltarelay', description='Manage DeltaRelay through persistent local controls.')
     commands = parser.add_subparsers(dest='command', required=True)
     launch = commands.add_parser('start', help='start/reuse the persistent supervisor and dashboard',
                                  description='Start local controls before remote recovery. Nothing is downloaded.')
@@ -74,13 +76,27 @@ def main(argv=None):
     use.add_argument('--config', type=Path, help='private supervisor JSON (defaults to XDG configuration)')
     use.add_argument('--list', action='store_true', help='list profiles without switching')
     use.add_argument('--no-start', action='store_true', help='update the active pointer without restarting services')
+    use.add_argument('--no-dashboard', action='store_true', help='skip launching the dashboard when switching profiles')
     use.add_argument('--color', choices=('auto', 'always', 'never'), default='auto',
                      help='terminal styling (auto respects NO_COLOR and redirected output)')
+    install = commands.add_parser('install-cli', help='install a deltarelay command in your PATH',
+                                  description='Write a small launcher that points at this checkout and its Python interpreter.')
+    install.add_argument('--bin-dir', type=Path, help='directory for the launcher (default: ~/.local/bin)')
+    install.add_argument('--name', default='deltarelay', help='command name to install (default: deltarelay)')
+    install.add_argument('--python', type=Path, help='Python interpreter for the launcher (default: the one running this installer)')
+    install.add_argument('--force', action='store_true', help='replace an existing file that DeltaRelay did not install')
+    install.add_argument('--uninstall', action='store_true', help='remove the managed launcher')
+    install.add_argument('--color', choices=('auto', 'always', 'never'), default='auto')
+    system_cli.add_commands(commands, bounded_timeout)
     args = parser.parse_args(argv)
     console = Console(sys.stdout, args.color)
     errors = Console(sys.stderr, args.color)
     project = Path(__file__).resolve().parents[1]
     os.umask(0o077)
+    if args.command == 'install-cli':
+        return install_cli.run(project, args, console, errors)
+    if args.command in system_cli.COMMANDS:
+        return system_cli.run(args, args.config or default_config(), console, errors)
     console.heading()
     if args.command == 'use':
         return use_profile(project, args, console, errors)
@@ -105,7 +121,7 @@ def main(argv=None):
             snapshot = shutdown(args.config or default_config(), remote_only=args.remote_only,
                                 timeout=args.timeout, report=console.report)
         except KeyboardInterrupt:
-            errors.write('Stopped waiting. Shutdown may still be in progress; check System controls.', '33')
+            errors.write('Stopped waiting. Shutdown may still be in progress; run ./deltarelay status.', '33')
             return 130
         except ProviderError as error:
             reason = {
@@ -114,9 +130,9 @@ def main(argv=None):
                 'unsupported_operation': 'The active remote provider does not support confirmed shutdown; '
                                          'stop it through its hosting provider.',
                 'shutdown_not_configured': 'A managed local service has no stop command; nothing was stopped. '
-                                           'Configure it in System controls first.',
+                                           'Run ./deltarelay status for current shutdown blockers.',
                 'operation_in_progress': 'A shutdown or another operation is already in progress; no new shutdown was requested. '
-                                         'Check System controls for its result.',
+                                         'Run ./deltarelay status for its result.',
                 'host_stop_timeout': 'Shutdown was not confirmed before the timeout; compute charges may continue.',
                 'configuration_error': 'The private supervisor configuration is missing or invalid; no shutdown was requested.',
             }.get(str(error))
@@ -126,21 +142,21 @@ def main(argv=None):
                 errors.write(reason + (' Automatic recovery and wake remain off after an accepted shutdown.' if accepted else ''), '1;31')
             else:
                 errors.write(f'Shutdown unconfirmed — compute charges may continue ({error}). '
-                             'Automatic recovery and wake remain off. Check System controls or your hosting provider before retrying.', '1;31')
+                             'Automatic recovery and wake remain off. Check status or your hosting provider before retrying.', '1;31')
             return 1
         except Exception:
-            errors.write('Shutdown unconfirmed — compute charges may continue. Check System controls or your hosting provider. '
+            errors.write('Shutdown unconfirmed — compute charges may continue. Check status or your hosting provider. '
                          'An accepted shutdown keeps automatic recovery and wake disabled.', '1;31')
             return 1
         remote = snapshot.get('remote') or {}
         capabilities = remote.get('capabilities') or []
-        run = (snapshot.get('topology') or {}).get('run') or {}
+        run = snapshot.get('last_operation') or (snapshot.get('topology') or {}).get('run') or {}
         if run.get('status') == 'failed':
             console.report(f"Remote shutdown is confirmed, but a stop step failed or was interrupted: "
-                           f"{run.get('error') or 'unknown'}. Review System controls.")
+                           f"{run.get('error') or 'unknown'}. Run ./deltarelay status for details.")
         if 'host.stop' in capabilities:
             console.write('  Remote shutdown confirmed by the hosting provider. Recovery and wake remain off.', '1;32')
-            console.report('Storage charges may continue. The dashboard and supervisor remain available.')
+            console.report('Storage charges may continue. Local controls remain available.')
         else:
             console.write('  Local shutdown completed. Remote power-off is unsupported; remote billing may continue.', '33')
             return 1
@@ -179,7 +195,8 @@ def use_profile(project, args, console, errors):
     config = args.config or default_config()
     try:
         console.report(f'Switching the active remote-host profile to {args.profile}')
-        switch_profile(project, args.profile, config, restart=not args.no_start, report=console.report)
+        switch_profile(project, args.profile, config, restart=not args.no_start,
+                       no_dashboard=args.no_dashboard, report=console.report)
     except KeyboardInterrupt:
         errors.write('Switch interrupted. Local services may need a restart.', '33')
         return 130

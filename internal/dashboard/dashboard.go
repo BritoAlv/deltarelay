@@ -69,18 +69,29 @@ func LoopbackHost(host string) bool {
 	return host == "localhost" || ip != nil && ip.IsLoopback()
 }
 
-func New(config Config) (*Handler, error) {
-	u, err := url.Parse(config.GatewayURL)
+func gatewayOrigin(value string) bool {
+	u, err := url.Parse(value)
 	if err != nil || u.Scheme != "http" || !LoopbackHost(u.Hostname()) || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" || u.Path != "" && u.Path != "/" {
+		return false
+	}
+	return true
+}
+
+func readClient() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	return &http.Client{Transport: transport, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+func New(config Config) (*Handler, error) {
+	if !gatewayOrigin(config.GatewayURL) {
 		return nil, errors.New("dashboard requires a loopback HTTP gateway origin")
 	}
 	if config.LocalToken == "" {
 		return nil, errors.New("dashboard requires the local gateway token")
 	}
 	config.GatewayURL = strings.TrimSuffix(config.GatewayURL, "/")
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = nil
-	h := &Handler{config: config, client: &http.Client{Transport: transport, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	h := &Handler{config: config, client: readClient()}
 	var nonce [32]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return nil, err
@@ -140,7 +151,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "cross-origin requests are not accepted", http.StatusForbidden)
 		return
 	}
-	if r.URL.Path == "/api/system/action" || r.URL.Path == "/api/system/settings" || r.URL.Path == "/api/system/setup" && r.Method == http.MethodPost {
+	if r.URL.Path == "/api/system/action" ||
+		(r.URL.Path == "/api/system/settings" || r.URL.Path == "/api/system/setup") && r.Method == http.MethodPost {
 		h.writeControl(w, r)
 		return
 	}
@@ -163,6 +175,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == "/api/system" {
 		h.system(w, r)
+		return
+	}
+	if r.URL.Path == "/api/system/health" {
+		h.systemHealth(w, r)
+		return
+	}
+	if r.URL.Path == "/api/system/settings" || strings.HasPrefix(r.URL.Path, "/api/system/operations/") {
+		h.systemRead(w, r)
 		return
 	}
 	if r.URL.Path == "/api/system/setup" {

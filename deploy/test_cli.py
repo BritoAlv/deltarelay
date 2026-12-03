@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -159,10 +160,20 @@ class CLITest(unittest.TestCase):
                 self.assertFalse(cli.Console(stream).color)
             self.assertFalse(cli.Console(stream, 'never').color)
 
+    def test_install_cli_needs_no_configuration(self):
+        with tempfile.TemporaryDirectory() as root:
+            code, output, errors = self.invoke('install-cli', '--bin-dir', root, '--python', sys.executable)
+            target = Path(root) / 'deltarelay'
+            self.assertEqual(code, 0, errors)
+            self.assertTrue(target.is_file())
+            self.assertIn('Installed', output)
+        self.assertNotIn('Error', output)
+
     def test_entry_point_help_from_outside_checkout(self):
         script = Path(__file__).resolve().parents[1] / 'deltarelay'
         for args, expected in ((['--help'], 'start'), (['start', '--help'], '--config'),
-                               (['stop', '--help'], '--remote-only')):
+                               (['stop', '--help'], '--remote-only'),
+                               (['install-cli', '--help'], '--bin-dir')):
             result = subprocess.run([sys.executable, '-B', str(script), *args], cwd=script.parent.parent,
                                     text=True, capture_output=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)

@@ -12,6 +12,7 @@ from .history import configure as configure_history
 
 from .config import validate
 from .control import control_request, controller_status
+from .system_api import SYSTEM_VERSION
 
 
 def start(project, config_file, no_dashboard=False, no_desktop=False, report=None):
@@ -22,10 +23,12 @@ def start(project, config_file, no_dashboard=False, no_desktop=False, report=Non
     profile = Path(config['profile'])
     directory = profile / 'control'
     directory.mkdir(mode=0o700, exist_ok=True)
-    status = controller_status(directory / 'supervisor.sock')
+    status = controller_status(directory / 'supervisor.sock', version=SYSTEM_VERSION)
     if status:
         emit('Supervisor already running. Reusing its settings and live services.')
         if not no_dashboard:
+            if status.get('dashboard_enabled') is False and 'dashboard' in config['components']:
+                prepare_build(project, report=report)
             # Make a repeated startup useful after an earlier --no-dashboard or a
             # stopped dashboard, without stopping anything that is already live.
             # Frontends stay manual-only and are never launched here.
@@ -38,7 +41,9 @@ def start(project, config_file, no_dashboard=False, no_desktop=False, report=Non
         # shared host-labelled file cannot race a live writer.
         config = configure_history(project, config_file, config, report=emit)
         # No network recovery precedes these offline builds or dashboard startup.
-        if report is None:
+        if no_dashboard:
+            prepare_build(project, report=report, dashboard=False)
+        elif report is None:
             prepare_build(project)
         else:
             prepare_build(project, report=report)
@@ -60,9 +65,11 @@ def start(project, config_file, no_dashboard=False, no_desktop=False, report=Non
             time.sleep(0.1)
         emit('Supervisor started. Network recovery continues in the background.')
     dashboard = config['components'].get('dashboard', {})
-    if dashboard.get('port'):
+    if not no_dashboard and dashboard.get('port'):
         emit(f'Dashboard: http://127.0.0.1:{dashboard["port"]}')
         if 'remote' not in config:
             emit(f'Set up your remote computer: http://127.0.0.1:{dashboard["port"]}/controls')
+    elif no_dashboard and 'remote' not in config:
+        emit('Remote setup required. Run ./deltarelay setup --help.')
     emit('Remote-host controls depend on provider capabilities. Automatic wake is off by default.')
     return config

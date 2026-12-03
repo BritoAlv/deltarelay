@@ -142,6 +142,7 @@ func New(config Config) (*Gateway, error) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"alive": true, "version": protocol.RelayVersion})
 	})
 	g.mux.HandleFunc("GET /metrics", g.metrics)
+	g.mux.HandleFunc("GET /diagnostics/health", g.diagnostics)
 	g.mux.HandleFunc("GET /dashboard", g.dashboard)
 	g.mux.HandleFunc("GET /dashboard/requests", g.dashboardRequests)
 	g.mux.HandleFunc("GET /dashboard/usage", g.dashboardUsage)

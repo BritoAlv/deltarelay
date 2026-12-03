@@ -218,6 +218,11 @@ management. Adjust the unit's config paths if using a custom `XDG_CONFIG_HOME`.
 It does not automatically create the SSH tunnel. After enabling it,
 `journalctl --user -u deltarelay-gateway -f` shows the transfer counters.
 
+If you install the DeltaRelay CLI launcher as `~/.local/bin/deltarelay`, change
+this unit's `ExecStart` to the checkout's absolute `bin/deltarelay` (or install
+the CLI with `--name deltarelay-cli`). Systemd must execute the Go gateway
+binary, not the Python launcher.
+
 ## 6. Check readiness before enabling the plugin
 
 ```sh

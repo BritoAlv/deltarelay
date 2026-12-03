@@ -7,6 +7,7 @@ import http.server
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import socket
 import socketserver
@@ -17,15 +18,16 @@ import urllib.parse
 
 from activity import operation_id
 
-from remote_provider import ProviderError as ControlError, private_json
+from remote_provider import ProviderError as ControlError, private_json, strict_json
 
 from .config import FRONTENDS
 from .contracts import Observation
 from .state_history import parse_query
 from .supervisor import Supervisor
+from .system_api import SYSTEM_VERSION, SYSTEM_VERSION_HEADER
 
 
-def control_request(path, method, endpoint, body=None):
+def control_request(path, method, endpoint, body=None, *, version=None):
     """Call the private Unix socket without exposing it through a TCP listener."""
     connection = http.client.HTTPConnection('localhost', timeout=2)
     try:
@@ -34,18 +36,24 @@ def control_request(path, method, endpoint, body=None):
         connection.sock.connect(str(path))
         data = json.dumps(body) if body is not None else None
         headers = {'Content-Type': 'application/json'} if data is not None else {}
+        if version is not None:
+            headers[SYSTEM_VERSION_HEADER] = str(version)
         connection.request(method, endpoint, data, headers)
         response = connection.getresponse()
-        value = json.loads(response.read(65537))
+        limit = 262144 if version is not None and endpoint == '/health' else 65536
+        payload = response.read(limit + 1)
+        if len(payload) > limit:
+            return None, None
+        value = strict_json(payload)
         return response.status, value
-    except (OSError, ValueError, http.client.HTTPException):
+    except (OSError, ValueError, RecursionError, http.client.HTTPException):
         return None, None
     finally:
         connection.close()
 
 
-def controller_status(path):
-    status, value = control_request(path, 'GET', '/status')
+def controller_status(path, *, version=None):
+    status, value = control_request(path, 'GET', '/status', version=version)
     return value if status == 200 and isinstance(value, dict) and type(value.get('version')) is int and value['version'] == 2 else None
 
 
@@ -82,15 +90,38 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def system_version(self):
+        requested = self.headers.get(SYSTEM_VERSION_HEADER)
+        if requested is not None and requested != str(SYSTEM_VERSION):
+            raise ControlError('unsupported_system_version')
+        return requested is not None
+
     def do_GET(self):
+        try:
+            versioned = self.system_version()
+        except ControlError as error:
+            self.reply(400, {'error': str(error)})
+            return
+        supervisor = self.server.supervisor
         if self.path == '/status':
-            supervisor = self.server.supervisor
-            # Serving this response is direct evidence for this specific edge.
-            supervisor.state.observe('dashboard_supervisor', Observation(
-                'running', 'ready', 'The dashboard reached the private supervisor socket.'))
-            self.reply(200, supervisor.snapshot())
+            if self.headers.get('X-DeltaRelay-Frontend') == 'dashboard' or (
+                    not versioned and supervisor.state.dashboard_is_enabled()):
+                supervisor.state.observe('dashboard_supervisor', Observation(
+                    'running', 'ready', 'The dashboard reached the private supervisor socket.'))
+            self.reply(200, supervisor.system_status() if versioned else supervisor.snapshot())
+        elif versioned and self.path == '/settings':
+            self.reply(200, supervisor.system_settings())
+        elif versioned and self.path == '/health':
+            self.reply(200, supervisor.system_health.snapshot(supervisor.snapshot()))
+        elif versioned and self.path.startswith('/operations/'):
+            identifier = self.path.removeprefix('/operations/')
+            result = supervisor.state.operation_copy(identifier) if re.fullmatch('[a-f0-9]{16}', identifier) else None
+            if result is None:
+                self.reply(404, {'error': 'operation_not_found'})
+            else:
+                self.reply(200, {'contract_version': SYSTEM_VERSION, **result})
         elif self.path == '/setup':
-            self.reply(200, self.server.supervisor.setup_status())
+            self.reply(200, supervisor.setup_status())
         elif self.path.split('?', 1)[0] == '/history':
             try:
                 parsed = urllib.parse.urlsplit(self.path)
@@ -118,28 +149,43 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.reply(404, {'error': 'not_found'})
 
     def do_POST(self):
+        supervisor = self.server.supervisor
         try:
+            versioned = self.system_version()
             length = int(self.headers.get('Content-Length', '0'))
             if not 0 < length <= 4096 or self.headers.get('Content-Type') != 'application/json':
                 raise ControlError('invalid_request')
-            value = json.loads(self.rfile.read(length))
+            value = strict_json(self.rfile.read(length))
+            identifier = None
             if self.path == '/settings':
-                with self.server.supervisor.journal.context(trigger='manual', operation=operation_id()):
-                    self.server.supervisor.update_settings(value)
+                with supervisor.journal.context(trigger='manual', operation=operation_id()):
+                    if versioned:
+                        result = supervisor.patch_system_settings(value)
+                    else:
+                        supervisor.update_settings(value)
             elif self.path == '/action':
-                self.server.supervisor.submit(value)
+                if versioned:
+                    identifier = supervisor.submit_system_action(value)
+                else:
+                    supervisor.submit(value)
             elif self.path == '/setup':
-                self.server.supervisor.submit_setup(value)
+                identifier = supervisor.submit_setup(value, track=versioned)
             else:
                 self.reply(404, {'error': 'not_found'})
                 return
-            self.reply(202, {'accepted': True})
         except ControlError as error:
-            with self.server.supervisor.journal.context(trigger='manual'):
-                self.server.supervisor.journal.write('error', f'Control request rejected: {error}')
+            with supervisor.journal.context(trigger='manual'):
+                supervisor.journal.write('error', f'Control request rejected: {error}')
             self.reply(409, {'error': str(error)})
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             self.reply(400, {'error': 'invalid_request'})
+        else:
+            if versioned and self.path == '/settings':
+                self.reply(200, result)
+            elif versioned:
+                self.reply(202, {'contract_version': SYSTEM_VERSION, 'accepted': True, 'operation_id': identifier})
+            else:
+                self.reply(202, {'accepted': True})
 
 
 def main(argv=None):

@@ -212,15 +212,17 @@ OpenChamber and Varro can attach at the same time.
 Installation has three core parts: build the local tool and dashboard, set up an
 existing trusted remote host, and enable the OpenCode plugin. Varro in VS Code
 and OpenChamber Desktop are optional frontends for the same shared OpenCode
-service; both frontend applications are started only from the dashboard's
-component controls.
+service; both frontend applications are opened explicitly through the system
+controls.
 
 ### Requirements
 
 - **Build:** Go 1.24+ in a Linux/POSIX environment.
 - **Dashboard:** Python 3, Node.js 22.12+, pnpm 11+, and cached dependencies for
   [offline installation](docs/DASHBOARD.md#build-entirely-offline).
-- **Launcher:** uv and an existing Python 3.14 installation; downloads are disabled.
+- **Launcher:** uv and an existing Python 3.14 installation for the checkout workflow.
+  The optional installed `deltarelay` command pins that interpreter and does not
+  need uv at runtime. Downloads are disabled.
 - **Remote setup:** An existing trusted Linux amd64/arm64 computer with Python 3,
   noninteractive SSH authentication, and a trusted host key.
 - **OpenCode integration:** OpenCode V2, a working provider connection, and Node.js
@@ -243,7 +245,19 @@ cd deltarelay
 go build -trimpath -o bin/deltarelay ./cmd/deltarelay
 ```
 
-After preparing the [dashboard dependencies](docs/DASHBOARD.md), start setup:
+To install the `deltarelay` command in `~/.local/bin` and use it from any
+directory, run `uv run ./deltarelay install-cli`; see
+[Manage DeltaRelay from the terminal](#manage-deltarelay-from-the-terminal).
+
+To set up from the terminal:
+
+```sh
+uv run ./deltarelay start --no-dashboard --no-frontend
+uv run ./deltarelay setup user@your-host '~/.local/share/deltarelay' --wait
+```
+
+To use the web setup form, prepare the [dashboard dependencies](docs/DASHBOARD.md)
+and start the launcher with the dashboard enabled:
 
 ```sh
 uv run ./deltarelay start --no-frontend
@@ -268,9 +282,9 @@ the configured Varro profile — once `vscode.open_command` is set.
 To use OpenChamber Desktop, install the official `.deb`, verify its SHA-256, add
 `components.openchamber` to the private supervisor configuration, and restart
 the supervisor. When configured, it is listed as a managed component but is
-started only from the dashboard's component controls; normal startup and
-**Start system** never open it. OpenCode Desktop is manual-only on the same
-basis. See [OpenChamber + DeltaRelay](docs/OPENCHAMBER.md).
+opened explicitly with its component control or `./deltarelay component start openchamber`.
+Normal startup and **Start system** never open either OpenChamber or OpenCode Desktop.
+See [OpenChamber + DeltaRelay](docs/OPENCHAMBER.md).
 
 ## 6 - Instructions to run
 
@@ -307,6 +321,48 @@ remote host is connected. You do not need to repeat remote setup for normal
 startup; credentials and Desktop profiles are not included in a fresh clone.
 See [supervision and controls](docs/SUPERVISION.md) for configuration and service
 management details.
+
+### Manage DeltaRelay from the terminal
+
+Install a `deltarelay` command once (no package index, root access, or network
+required):
+
+```sh
+uv run ./deltarelay install-cli
+```
+
+The installer writes a small launcher to `~/.local/bin/deltarelay` that points at
+this checkout and the underlying Python 3 interpreter used for installation.
+Ensure that directory is on `PATH`:
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+Add that line to your shell profile to keep it. Both forms now use the same
+checkout, supervisor, and private configuration:
+
+```sh
+deltarelay start --no-dashboard
+deltarelay status
+deltarelay health --json
+
+# Still available from the checkout:
+uv run ./deltarelay status
+```
+
+This mode skips the dashboard server and web build on startup. The CLI and dashboard
+share one system API for component actions, recovery settings, and health diagnostics.
+Use `status --watch` for live status, `resume --wait` to start an intentionally
+stopped system, and `component restart gateway --wait` for a targeted restart.
+See [the CLI and system API reference](docs/SUPERVISION.md#terminal-controls).
+
+Re-run `install-cli` after moving the checkout or changing Python. Use
+`install-cli --bin-dir DIR`, `--name NAME`, `--python PATH`, or `--uninstall`
+as needed. The installer refuses to replace a file it does not manage. If
+`~/.local/bin/deltarelay` is already the Go gateway binary used by the optional
+systemd unit, either install the CLI with another name or point the unit at the
+checkout's absolute `bin/deltarelay`.
 
 To stop managed local services, use **Shut down system…** in System controls
 or the same operation from a script. If the remote provider supports power

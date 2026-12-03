@@ -35,21 +35,23 @@ uv run ./deltarelay start --config /private/supervisor.json --no-frontend
 uv run ./deltarelay stop --config /private/supervisor.json --yes
 ```
 
-Run from the checkout with uv and Python 3.14 already installed. The launcher has
-no Python dependencies and uv is configured offline with interpreter downloads
-disabled. `--color auto|always|never` controls the styled startup stages;
+Run from the checkout with uv and Python 3.14 already installed, or use the
+installed `deltarelay` command from any directory (see
+[terminal controls](#terminal-controls)). The launcher has no Python dependencies
+and uv is configured offline with interpreter downloads disabled. `--color
+auto|always|never` controls the styled startup stages;
 auto uses plain text for redirected output, `NO_COLOR`, and dumb terminals.
 Startup reports local readiness, not a promise that the remote host is connected.
 The original `startup.sh` remains supported and uses the same supervisor.
 
 Copy the current supervisor example and choose an executable `remote` provider
 as described in [REMOTE_PROVIDERS.md](REMOTE_PROVIDERS.md). An explicit provider
-is required. Without `--config`, startup reads
+is required for an existing deployment. Without `--config`, startup reads
 `${XDG_CONFIG_HOME:-$HOME/.config}/deltarelay/supervisor.json`. It never discovers
 private test profiles. If the default configuration is missing, startup generates
-local onboarding configuration and exposes the confirmed remote-setup form, not
-automatic remote recovery. Existing configuration is never overwritten.
-Set the dashboard address in that file; the example uses port 8790.
+local onboarding configuration and makes confirmed remote setup available.
+Existing configuration is never overwritten. Set the dashboard address in that file;
+the example uses port 8790.
 
 The controller adopts verified existing gateway, tunnel, and frontend processes.
 It does not automatically replace running services to apply code changes.
@@ -57,6 +59,90 @@ Upgrade the relay, gateway, plugin, supervisor, and dashboard together, retainin
 the existing identity pins, cache, replay journal, and response mailbox. Only
 one manager should own each deployment's services; unknown port owners are never
 killed or replaced. Controls do not depend on the gateway's `/dashboard` route.
+
+## Terminal controls
+
+The CLI and dashboard share the same supervisor, settings, and health readings.
+Use `deltarelay start --no-dashboard` to start without the dashboard server or
+Node/pnpm/web assets. The checkout form is
+`uv run ./deltarelay start --no-dashboard`. It skips launching a new dashboard;
+it leaves an already running dashboard alone. The supervisor keeps running after
+the terminal closes.
+An existing supervisor started headless keeps that mode on resume and when `use
+PROFILE` switches profiles. `use PROFILE --no-dashboard` also works when
+starting a fresh supervisor. Run `start` without the flag to open the dashboard
+service on demand.
+
+### Install the command
+
+```sh
+uv run ./deltarelay install-cli
+```
+
+This writes a mode-0755 POSIX launcher at `~/.local/bin/deltarelay` (or
+`$XDG_BIN_HOME/deltarelay`). It is a launcher, not a copy of the checkout: it
+pins the checkout path and the base Python interpreter that ran the installer,
+so checkout updates are used immediately. It does not use a package index,
+download anything, require root, or contact the network. Run it with `make
+install-cli` if you prefer.
+
+If `~/.local/bin` is not on `PATH`, the installer prints the line to add:
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+Use `install-cli --bin-dir DIR`, `--name NAME`, or `--python PATH` for a
+different location, command name, or interpreter. `install-cli --uninstall`
+removes only a launcher carrying DeltaRelay's management marker. Re-run the
+installer after moving the checkout or changing Python; once installed,
+`deltarelay install-cli` refreshes the same launcher.
+
+The installer refuses to replace a file it does not manage. If
+`~/.local/bin/deltarelay` is already the Go relay/gateway binary used by a
+systemd unit, install the CLI under another name or point that unit at the
+checkout's absolute `bin/deltarelay`.
+
+Every example below also works from the checkout as `uv run ./deltarelay …`.
+Append `--config /private/supervisor.json` if you use a custom profile.
+
+| `deltarelay …` | Result |
+| --- | --- |
+| `status [COMPONENT]` | Connection, recovery, and component state; supply a component to inspect dependencies and available actions. |
+| `settings` | Current automatic recovery and wake settings, including unavailable settings. |
+| `settings --auto-reconnect off` | Change one setting independently. Enabling `--auto-wake on` requires confirmation. |
+| `health` | Gateway, host and relay resources, storage, and provider observations, including OAuth expiry and Go allowances when configured. |
+| `resume --wait` | Run the dashboard's **Start / recover system** action and wait for its result. |
+| `component restart gateway --wait` | Restart just the configured gateway. Component verbs are `start`, `stop`, `restart`, `recover`, and `open`, where available. |
+| `remote wake --wait` | Explicitly wake a host whose provider supports power management. |
+| `stop --remote-only` · `stop` | Request confirmed remote-only or whole-system shutdown. |
+| `setup user@host '~/.local/share/deltarelay' --wait` | Perform the same confirmed first-time SSH setup as the dashboard. `setup` shows status; `setup --resume` reuses an interrupted destination. |
+| `operation ID` | Look up a submitted operation while its result is retained. |
+
+Status and health can be polled with `--watch`. The new commands accept `--json`
+for structured output. Lifecycle commands report an operation ID on acceptance;
+`--wait` waits for an outcome with a bounded timeout. `stop` already waits for
+confirmation. Actions that require confirmation accept `--yes` for scripts.
+
+### Local system API v1
+
+Clients send `X-DeltaRelay-System-Version: 1` over the existing private Unix
+socket at `<profile>/control/supervisor.sock`. The web adapter exposes the same
+operations as `/api/system` routes on the existing loopback dashboard and
+continues to require a same-origin control nonce for writes.
+
+| Method and socket route | Contract |
+| --- | --- |
+| `GET /status` | Supervisor v2 snapshot with `contract_version: 1`, connection state, dashboard startup mode, `action_availability`, `settings_availability`, and the last submitted operation. Rules return `available`, `reason`, and `confirmation_required`. |
+| `GET /settings`, `POST /settings` | Read saved settings and their current availability. A write can set either or both boolean settings (`auto_reconnect`, `auto_wake`) atomically. `confirmed: true` is required to turn automatic wake on. |
+| `POST /action` | Submit `component`, `action`, and any required `confirmed: true`. An optional 32-hex `request_id` deduplicates retries while retained. `202` returns `operation_id` once accepted. |
+| `GET /setup`, `POST /setup` | Read first-run setup status or submit the existing validated, confirmed SSH setup fields. A versioned write returns `operation_id`. |
+| `GET /operations/ID` | Look up a recent operation by its 16-hex ID. States are `accepted`, `running`, `completed`, `failed`, or `interrupted`. `404` means the result is no longer available. |
+| `GET /health` | Read one health snapshot with a network observation, gateway diagnostic state and sample, OAuth status, and Go allowance state. Sources can be unavailable or stale independently; unavailable readings are omitted or null. CPU uses percentages, memory and storage use bytes, and relay latency uses milliseconds. |
+
+The socket still supports the unversioned status and control messages for older
+local clients. On upgrade, restart the supervisor, gateway, and any running
+dashboard to load compatible builds.
 
 ## SSH or HTTPS on a remote computer
 
@@ -136,8 +222,8 @@ and a private `pid_file`. An optional OpenChamber entry uses
 `pid_file`. Both frontends need the supervisor to inherit a graphical session.
 
 The frontends are `openchamber` and `desktop`. Both are manual-only: configuring
-either lists it as a managed component that starts only from its dashboard
-control. Normal supervisor startup, **Start system**, and automatic recovery
+either lists it as a managed component that starts only on explicit request
+through the dashboard or CLI. Normal supervisor startup, **Start system**, and automatic recovery
 never open a frontend. A stopped frontend stays stopped until you start it, and
 both can be open at once. Installing the OpenChamber package does not configure
 or start it.

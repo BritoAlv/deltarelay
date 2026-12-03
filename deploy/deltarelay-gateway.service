@@ -1,5 +1,7 @@
 # Install as ~/.config/systemd/user/deltarelay-gateway.service.
 # This example uses an SSH tunnel already listening on PC port 8787.
+# If ~/.local/bin/deltarelay is the DeltaRelay CLI launcher, replace that path
+# in ExecStart with the checkout's absolute bin/deltarelay.
 [Unit]
 Description=DeltaRelay local OpenCode gateway
 After=network-online.target

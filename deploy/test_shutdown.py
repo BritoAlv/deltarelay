@@ -292,7 +292,7 @@ class ShutdownTest(unittest.TestCase):
         calls = []
         accepted = {}
 
-        def control(socket, method, endpoint, body=None):
+        def control(socket, method, endpoint, body=None, *, version=None):
             calls.append((method, endpoint, body))
             if method == 'GET':
                 return 200, initial if len(calls) == 1 else completed
@@ -326,7 +326,7 @@ class ShutdownTest(unittest.TestCase):
             (202, {'accepted': True}),
         ] + [(200, completed)] * 4
 
-        def control(socket, method, endpoint, body=None):
+        def control(socket, method, endpoint, body=None, *, version=None):
             response = responses.pop(0)
             if method == 'POST':
                 accepted.append(body['request_id'])

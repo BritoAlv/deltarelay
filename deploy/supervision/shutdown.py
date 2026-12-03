@@ -8,6 +8,7 @@ from remote_provider import ProviderError, private_json
 
 from .config import validate
 from .control import control_request
+from .system_api import SYSTEM_VERSION
 
 
 def shutdown(config_file, *, remote_only=False, timeout=420, report=print):
@@ -18,7 +19,7 @@ def shutdown(config_file, *, remote_only=False, timeout=420, report=print):
         # No supervisor request was sent if private configuration is unusable.
         raise ProviderError('configuration_error') from error
     socket = Path(config['profile']) / 'control/supervisor.sock'
-    status, snapshot = control_request(socket, 'GET', '/status')
+    status, snapshot = control_request(socket, 'GET', '/status', version=SYSTEM_VERSION)
     if status != 200 or not isinstance(snapshot, dict):
         # Starting a supervisor as a "fallback" could itself start recovery.
         raise ProviderError('supervisor_unavailable')
@@ -29,7 +30,7 @@ def shutdown(config_file, *, remote_only=False, timeout=420, report=print):
     target = 'remote' if remote_only else 'all'
     request = {'component': target, 'action': 'stop', 'confirmed': True, 'request_id': identifier}
     report('Requesting shutdown; automatic recovery and wake will remain off')
-    status, result = control_request(socket, 'POST', '/action', request)
+    status, result = control_request(socket, 'POST', '/action', request, version=SYSTEM_VERSION)
     if status not in (202, None):
         error = result.get('error') if isinstance(result, dict) else None
         raise ProviderError(error or 'operation_failed')
@@ -38,16 +39,24 @@ def shutdown(config_file, *, remote_only=False, timeout=420, report=print):
         # is deduplicated by the supervisor; it never sends a second independent
         # stop if the first was accepted.
         time.sleep(0.25)
-        status, result = control_request(socket, 'POST', '/action', request)
+        status, result = control_request(socket, 'POST', '/action', request, version=SYSTEM_VERSION)
         if status not in (202, None):
             error = result.get('error') if isinstance(result, dict) else None
             raise ProviderError(error or 'operation_failed')
+    operation = result.get('operation_id') if isinstance(result, dict) else None
     deadline = time.monotonic() + timeout
     while True:
-        status, snapshot = control_request(socket, 'GET', '/status')
+        status, snapshot = control_request(socket, 'GET', '/status', version=SYSTEM_VERSION)
         if status == 200 and isinstance(snapshot, dict):
             topology = snapshot.get('topology') or {}
             run = topology.get('run') or {}
+            last = snapshot.get('last_operation') or {}
+            if last.get('request_id') == identifier:
+                run = last
+            elif operation and run.get('request_id') != identifier:
+                observed, tracked = control_request(socket, 'GET', '/operations/' + operation, version=SYSTEM_VERSION)
+                if observed == 200 and isinstance(tracked, dict):
+                    run = tracked
             remote = snapshot.get('remote') or {}
             capabilities = remote.get('capabilities') or []
             confirmed = remote.get('host_state') == 'stopped'
@@ -63,11 +72,11 @@ def shutdown(config_file, *, remote_only=False, timeout=420, report=print):
                     if 'host.stop' in capabilities and not confirmed:
                         raise ProviderError('host_stop_timeout')
                     return snapshot
-            # A later read-only observation may replace the run record, but a
-            # successfully confirmed stop is still authoritative.
+            # Older supervisors retain only the current recovery run. Fall back
+            # to provider evidence if a subsequent check superseded that run.
             settings = snapshot.get('settings') or {}
             system_stopped = (topology.get('intent') or {}).get('system') == 'stopped'
-            if (not (snapshot.get('recovery') or {}).get('busy')
+            if (snapshot.get('contract_version') != SYSTEM_VERSION and not (snapshot.get('recovery') or {}).get('busy')
                     and settings == {'auto_reconnect': False, 'auto_wake': False}
                     and (confirmed or 'host.stop' not in capabilities)
                     and (system_stopped or remote_only)):

@@ -325,10 +325,10 @@ def _wait_connected(socket_path, timeout=300):
         time.sleep(1)
 
 
-def start_local(project, config_path, config, report=print):
+def start_local(project, config_path, config, report=print, *, no_dashboard=False):
     """Start the supervisor and make the active profile reachable."""
     from .launcher import start as launch
-    launch(project, Path(config_path), no_dashboard=False, no_desktop=False, report=report)
+    launch(project, Path(config_path), no_dashboard=no_dashboard, no_desktop=False, report=report)
     socket_path = Path(config['profile']) / 'control/supervisor.sock'
     _action(socket_path, 'all', 'start', confirmed=True)
     snapshot = _wait_connected(socket_path)
@@ -342,7 +342,7 @@ def start_local(project, config_path, config, report=print):
     return snapshot
 
 
-def switch_profile(project, name, config_path, *, restart=True, report=print):
+def switch_profile(project, name, config_path, *, restart=True, no_dashboard=False, report=print):
     """Select one profile, optionally restarting local services on it."""
     info = resolve_profile(project, name)
     config_path = Path(config_path)
@@ -361,11 +361,16 @@ def switch_profile(project, name, config_path, *, restart=True, report=print):
         raise ProviderError('profiles_not_configured')
     report(f'Selecting profile {name}')
     if restart:
+        from .control import controller_status
+        from .system_api import SYSTEM_VERSION
+        if not no_dashboard:
+            status = controller_status(Path(config['profile']) / 'control/supervisor.sock', version=SYSTEM_VERSION)
+            no_dashboard = (status or {}).get('dashboard_enabled') is False
         report('Profile switching stops local services only; the previous remote host is not stopped.')
         stop_local(config, config_path, report)
     point_current(project, name)
     report(f'Active profile is now {name}')
     if restart:
         report('Starting the local supervisor')
-        start_local(project, config_path, config, report)
+        start_local(project, config_path, config, report, no_dashboard=no_dashboard)
     return info

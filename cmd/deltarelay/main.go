@@ -41,6 +41,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return gateCommand(ctx, args[1:], stderr)
 	case "dashboard":
 		return dashboardCommand(ctx, args[1:], stderr)
+	case "system-health":
+		return systemHealthCommand(ctx, args[1:], stdout, stderr)
 	case "doctor":
 		return doctorCommand(ctx, args[1:], stdout, stderr)
 	case "request":

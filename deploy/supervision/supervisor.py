@@ -14,6 +14,7 @@ import stat
 import sys
 import threading
 import re
+import secrets
 import time
 import traceback
 import urllib.request
@@ -35,7 +36,9 @@ from .contracts import Observation
 from .coordinator import Coordinator
 from .network import NetworkMonitor
 from .cancellation import Cancellation
+from .health import SystemHealth
 from .topology import shutdown_blockers
+from .system_api import SYSTEM_VERSION, availability, connection_state
 
 
 RELAY_READINESS_TIMEOUT = 30
@@ -100,6 +103,7 @@ class Supervisor:
                          if 'remote' in self.config else None)
         metadata = self.provider.metadata if self.provider else {'id': 'unconfigured', 'label': 'Remote host not set up', 'capabilities': []}
         self.state = SupervisorState(self.config, settings, metadata, journal=self.journal)
+        self.system_health = SystemHealth(self.config, self.stop)
         self.setup = RemoteSetup(self.config, self.directory, self.journal, self.cancel)
         self.processes = processes or ProcessManager(self.config, self.root, self.directory,
                                                      self.state, self.stop, clock=self.clock, journal=self.journal)
@@ -162,6 +166,75 @@ class Supervisor:
 
     def snapshot(self):
         return self.state.snapshot()
+
+    def system_status(self):
+        with self.control_lock, self.state.lock:
+            status = self.snapshot()
+            enabled = self.state.dashboard_is_enabled()
+            actions, settings = availability(status, pending_stop=self.pending_stop is not None,
+                                             dashboard_enabled=enabled)
+            return dict(status, contract_version=SYSTEM_VERSION, connection=connection_state(status),
+                        dashboard_enabled=enabled, action_availability=actions, settings_availability=settings,
+                        last_operation=self.state.operation_copy())
+
+    def system_settings(self):
+        status = self.system_status()
+        return {name: status[name] for name in ('contract_version', 'settings', 'settings_availability')}
+
+    def patch_system_settings(self, value):
+        keys = {'auto_reconnect', 'auto_wake'}
+        if (not isinstance(value, dict) or not set(value) & keys or set(value) - (keys | {'confirmed'})
+                or any(type(item) is not bool for item in value.values())):
+            raise ControlError('invalid_settings')
+        changes = {key: value[key] for key in keys if key in value}
+        with self.control_lock:
+            if not self.operation.acquire(blocking=False):
+                raise ControlError('operation_in_progress')
+            try:
+                with self.intent_lock:
+                    status = self.system_status()
+                    settings = status['settings']
+                    for key, enabled in changes.items():
+                        rule = status['settings_availability'][key]
+                        if not rule['available']:
+                            raise ControlError(rule['reason'])
+                        if enabled and not settings[key] and rule['confirmation_required'] and not value.get('confirmed'):
+                            raise ControlError('confirmation_required')
+                    self.update_settings({**settings, **changes})
+                    return self.system_settings()
+            finally:
+                self.operation.release()
+
+    def submit_system_action(self, value):
+        if not isinstance(value, dict) or set(value) - {'component', 'action', 'confirmed', 'request_id'}:
+            raise ControlError('invalid_action')
+        target, action = value.get('component'), value.get('action')
+        confirmed, request = value.get('confirmed', False), value.get('request_id', '')
+        if (not isinstance(target, str) or not isinstance(action, str) or type(confirmed) is not bool
+                or not isinstance(request, str) or not re.fullmatch('[a-f0-9]{32}|', request)):
+            raise ControlError('invalid_action')
+        if not request:
+            request = secrets.token_hex(16)
+        with self.control_lock:
+            previous = self.state.operation_copy(request=request)
+            if previous:
+                if (target, action) != (previous['target'], previous['action']):
+                    raise ControlError('invalid_action')
+                return previous['id']
+            status = self.system_status()
+            rule = status['action_availability'].get(target, {}).get(action)
+            if rule is None:
+                raise ControlError('unsupported_operation')
+            if not rule['available']:
+                raise ControlError(rule['reason'])
+            if rule['confirmation_required'] and not confirmed:
+                raise ControlError('confirmation_required')
+            if action == 'open':
+                self.open_editor(target, action)
+                identifier = operation_id()
+                self.state.record_operation(identifier, request, target, action, 'completed')
+                return identifier
+            return self._submit({'component': target, 'action': action, 'confirmed': confirmed, 'request_id': request})
 
     def _observe_history(self):
         self.history.observe(self.state.history_observation())
@@ -254,7 +327,7 @@ class Supervisor:
     def setup_status(self):
         return self.setup.status(self.state.recovery_value('busy'))
 
-    def submit_setup(self, value):
+    def submit_setup(self, value, *, track=False):
         self.require_running('remote')
         if not self.operation.acquire(blocking=False):
             raise ControlError('operation_in_progress')
@@ -266,6 +339,8 @@ class Supervisor:
         operation = operation_id()
         self.setup.last_error = ''
         self.state.begin_operation('setting_up_remote_host')
+        if track:
+            self.state.record_operation(operation, '', 'remote', 'setup', 'running')
 
         def work():
             with self.journal.context(trigger='manual', operation=operation, component='setup'):
@@ -287,17 +362,21 @@ class Supervisor:
                 else:
                     self.journal.write('event', 'Remote setup complete; authenticated relay and local gateway ready. No model request was submitted.')
                 finally:
+                    if track:
+                        error = self.setup.last_error
+                        self.state.record_operation(operation, '', 'remote', 'setup', 'failed' if error else 'completed', error)
                     self.state.finish_operation()
                     self.operation.release()
 
         threading.Thread(target=work, daemon=True).start()
+        return operation
 
     def update_settings(self, value):
         if not isinstance(value, dict) or set(value) != {'auto_reconnect', 'auto_wake'} or any(type(v) is not bool for v in value.values()):
             raise ControlError('invalid_settings')
-        if value['auto_wake'] and not self.supports('host.wake'):
-            raise ControlError('unsupported_operation')
         with self.intent_lock:
+            if value['auto_wake'] and not self.state.settings_copy()['auto_wake'] and not self.supports('host.wake'):
+                raise ControlError('unsupported_operation')
             if any(value.values()):
                 self.require_running('remote')
             self.state.apply_settings(value, lambda settings: save_json(self.directory / 'settings.json', settings))
@@ -352,8 +431,10 @@ class Supervisor:
                 raise ControlError('graphical_session_required')
             self._run(command, env=spec.get('env'))
             self.state.set_component(name, 'started')
-            return
-        self.processes.start(name)
+        else:
+            self.processes.start(name)
+        if name == 'dashboard':
+            self.state.set_dashboard_enabled(True)
 
     @component_step
     def restart_component(self, name):
@@ -592,6 +673,8 @@ class Supervisor:
             if acquired:
                 self._begin_control(name, action, operation, request_id)
             else:
+                if request_id:
+                    self.state.record_operation(operation, request_id, name, action, 'accepted')
                 self.state.update_recovery(phase='stopping_system' if name == 'all' else 'stopping_remote_host',
                                            busy=True, next_retry_at=None)
         except Exception:
@@ -614,6 +697,8 @@ class Supervisor:
                             self._begin_control(name, action, operation, request_id)
                     except Exception:
                         with self.control_lock:
+                            if request_id:
+                                self.state.record_operation(operation, request_id, name, action, 'failed', 'operation_failed')
                             self.pending_stop = None
                         self.state.finish_operation()
                         self.operation.release()

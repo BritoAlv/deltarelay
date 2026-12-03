@@ -6,7 +6,7 @@ export function mountAuth(root: HTMLElement) {
   const badge = requiredById(root, "auth-state")
   const timer = requiredById(root, "auth-countdown")
   const deadline = requiredById(root, "auth-deadline")
-  let system: SystemStatus | null = null
+  let system: Pick<SystemStatus, "auth" | "collected_at"> | null = null
   let stale = true
   let receivedAt = 0
   let attempted = false
@@ -22,12 +22,12 @@ export function mountAuth(root: HTMLElement) {
       return
     }
     const auth = system.auth
-    const labels: Record<string, string> = { valid: "Current token", expires_soon: "Expires soon", expired_pending_refresh: "Refresh pending", needs_auth: "Sign-in required", not_configured: "Not configured", not_connected: "Not connected", not_oauth: "Not OAuth", expiry_unknown: "Expiry unknown", unavailable: "Unavailable" }
+    const labels: Record<string, string> = { valid: "Current token", expires_soon: "Expires soon", expired_pending_refresh: "Refresh pending", needs_auth: "Sign-in required", not_configured: "Not configured", not_connected: "Not connected", not_oauth: "Not OAuth", expiry_unknown: "Expiry unknown", unavailable: "Unavailable", sampling: "Checking…" }
     const isStale = auth.stale || stale
     const tone = !isStale && auth.state === "valid" ? "good" : "warning"
     badge.textContent = isStale ? "Stale metadata" : labels[auth.state] ?? "Unknown"
     badge.className = `status-pill ${tone}`
-    const observed = Date.parse(auth.checked_at ?? system.collected_at)
+    const observed = Date.parse(system.collected_at)
     const serverNow = Number.isFinite(observed) && receivedAt ? observed + Date.now() - receivedAt : Date.now()
     timer.textContent = auth.expires_at ? `${isStale ? "Last known: " : ""}${countdown(auth.expires_at, serverNow)}` : labels[auth.state] ?? "Unknown"
     timer.className = `auth-countdown ${tone}`
@@ -36,7 +36,7 @@ export function mountAuth(root: HTMLElement) {
 
   return {
     render,
-    update(status: SystemStatus | null, isStale: boolean, received: number, attemptedPoll = false) {
+    update(status: Pick<SystemStatus, "auth" | "collected_at"> | null, isStale: boolean, received: number, attemptedPoll = false) {
       system = status
       stale = isStale
       receivedAt = received

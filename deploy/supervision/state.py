@@ -75,6 +75,7 @@ class SupervisorState:
         self.observations = {}
         self.network = {'generation': 0, 'changed_at': None}
         self.run = None
+        self.operations = {}
         self._managed = {}
         self._can_start = {}
         self._can_restart = {}
@@ -187,7 +188,9 @@ class SupervisorState:
 
     def wanted(self, name):
         with self.lock:
-            if name in ('dashboard', 'supervisor'):
+            if name == 'dashboard':
+                return self.dashboard_enabled
+            if name == 'supervisor':
                 return True
             # Frontends never auto-start; an explicit component Start records
             # their desired state but normal startup and Start system skip them.
@@ -202,10 +205,29 @@ class SupervisorState:
     def set_run(self, run):
         with self.lock:
             self.run = copy.deepcopy(run)
+            if run and run['request_id'] and run['trigger'] == 'manual':
+                self.record_operation(run['id'], run['request_id'], run['target'], run['action'], run['status'], run['error'])
 
     def run_copy(self):
         with self.lock:
             return copy.deepcopy(self.run)
+
+    def record_operation(self, identifier, request, target, action, status, error=''):
+        with self.lock:
+            self.operations[identifier] = {
+                'id': identifier, 'request_id': request, 'target': target,
+                'action': action, 'status': status, 'error': error,
+            }
+            if len(self.operations) > 64:
+                del self.operations[next(iter(self.operations))]
+
+    def operation_copy(self, identifier=None, *, request=None):
+        with self.lock:
+            if request:
+                result = next((item for item in self.operations.values() if item['request_id'] == request), None)
+            else:
+                result = self.operations.get(identifier or next(reversed(self.operations), None))
+            return dict(result) if result is not None else None
 
     def settings_copy(self):
         with self.lock:

@@ -1,0 +1,152 @@
+"""Read-only system diagnostics shared by both local frontends."""
+
+import copy
+from pathlib import Path
+import re
+import secrets
+import threading
+import time
+
+from remote_provider import ProviderError, run_command, strict_json
+
+from .config import local_cli
+from .state import stamp
+from .system_api import SYSTEM_VERSION, connection_state
+
+
+class SystemHealth:
+    intervals = {'gateway': 5, 'auth': 10, 'usage': 30}
+
+    def __init__(self, config, stop):
+        binary = local_cli(config) or str(Path(__file__).resolve().parents[2] / 'bin/deltarelay')
+        prefix = [binary, 'system-health', '--source']
+        self.commands = {
+            'gateway': [*prefix, 'gateway', '--gateway', config['gateway_url'], '--local-token-file', config['local_token_file']],
+        }
+        dashboard = config['components'].get('dashboard', {}).get('command', [])
+        service = dashboard_option(dashboard, 'opencode-service-file', config.get('opencode_service_file', ''))
+        if service:
+            integration = dashboard_option(dashboard, 'auth-integration', 'openai')
+            options = ['--opencode-service-file', service, '--auth-integration', integration, '--account-scope', secrets.token_hex(16)]
+            self.commands.update({source: [*prefix, source, *options] for source in ('auth', 'usage')})
+        self.stop = stop
+        self.lock = threading.Lock()
+        self.pending = {}
+        self.next_check = {}
+        self.cache_keys = {}
+        self.cache = {source: {'state': 'sampling' if source in self.commands else 'not_configured',
+                               'checked_at': None, 'error': '', 'value': None}
+                      for source in self.intervals}
+
+    def observations(self):
+        with self.lock:
+            now = time.monotonic()
+            for source in self.commands:
+                if source not in self.pending and self.next_check.get(source, 0) <= now and not self.stop.is_set():
+                    finished = self.pending[source] = threading.Event()
+                    threading.Thread(target=self.refresh, args=(source, finished), daemon=True).start()
+            fast = [self.pending[source] for source in ('gateway', 'auth') if source in self.pending]
+        # Give a first, fast local read time to settle. Slow diagnostics never
+        # hold up controls, or block this response on a provider usage endpoint.
+        deadline = time.monotonic() + 1.5
+        for finished in fast:
+            finished.wait(max(0, deadline - time.monotonic()))
+        with self.lock:
+            return copy.deepcopy(self.cache)
+
+    def refresh(self, source, finished):
+        result = None
+        error = 'diagnostics_unavailable'
+        try:
+            value = strict_json(run_command(self.commands[source], timeout=12 if source == 'usage' else 6,
+                                             cancel=self.stop, limit=131072))
+            if isinstance(value, dict):
+                if 'error' in value:
+                    if isinstance(value['error'], str) and re.fullmatch('[a-z_]{1,64}', value['error']):
+                        error = value['error']
+                elif valid_observation(source, value):
+                    result = value
+        except (OSError, ValueError, ProviderError, RecursionError):
+            pass
+        with self.lock:
+            previous = self.cache[source]['value']
+            if result is not None:
+                if source == 'usage':
+                    keys = result.pop('cache_keys', {})
+                    old = {account['id']: account for account in ((previous or {}).get('accounts') or [])}
+                    for account in result.get('accounts') or []:
+                        identifier = account['id']
+                        saved = old.get(identifier)
+                        if (account['state'] == 'unavailable' and saved and 'allowance' in saved
+                                and keys.get(identifier) and keys[identifier] == self.cache_keys.get(identifier)):
+                            account['allowance'] = dict(saved['allowance'], stale=True)
+                    self.cache_keys = keys
+                self.cache[source] = {'state': 'ready', 'value': result, 'checked_at': stamp(), 'error': ''}
+            else:
+                self.cache[source].update(state='stale' if previous is not None else 'unavailable', error=error)
+            self.next_check[source] = time.monotonic() + self.intervals[source]
+            del self.pending[source]
+            finished.set()
+
+    def snapshot(self, status):
+        cache = self.observations()
+        gateway = cache['gateway']
+        diagnostics = gateway.pop('value')
+        auth = cache['auth']
+        auth_value = auth['value'] or {'state': auth['state'], 'stale': auth['state'] == 'unavailable'}
+        if auth['state'] == 'stale':
+            auth_value.update(state='unavailable', stale=True)
+        usage = cache['usage']
+        usage_value = usage.pop('value') or {}
+        allowance = usage_value.get('allowance')
+        accounts = usage_value.get('accounts') or []
+        if usage['state'] == 'stale':
+            for item in (allowance, *(account.get('allowance') for account in accounts)):
+                if item is not None:
+                    item['stale'] = True
+        connection = connection_state(status)
+        near_capacity = False
+        if gateway['state'] != 'ready':
+            summary = gateway['state']
+        elif not diagnostics['relay']['reachable']:
+            summary = connection if connection in ('remote_stopped', 'no_internet') else 'unreachable'
+        else:
+            relay = diagnostics['relay']['health']
+            near_capacity = any(relay[limit] > 0 and relay[used] / relay[limit] >= .85 for used, limit in
+                                (('cache_bytes', 'max_cache_bytes'), ('response_storage_bytes', 'max_response_storage_bytes')))
+            local = diagnostics['gateway']
+            summary = ('forwarding_disabled' if not relay['forwarding'] else
+                       'attention' if near_capacity or local['pending_cancellations'] or local.get('control_error') else 'ok')
+        network = {key: status[key] for key in ('collected_at', 'internet_state', 'internet_checked_at',
+                                                'relay_state', 'remote', 'recovery', 'settings')}
+        return {
+            'contract_version': SYSTEM_VERSION, 'collected_at': stamp(), 'connection': connection, 'network': network,
+            'summary': summary, 'storage_near_capacity': near_capacity,
+            'diagnostics': dict(gateway, snapshot=diagnostics), 'auth': auth_value,
+            'go_usage': dict(usage, allowance=allowance, accounts=accounts),
+        }
+
+
+def dashboard_option(command, name, default):
+    """Honor existing Go dashboard flags when moving their readers behind the API."""
+    flag = '--' + name
+    for index in range(len(command) - 1, -1, -1):
+        value = command[index]
+        if value.startswith(flag + '='):
+            return value[len(flag) + 1:]
+        if value == flag and index + 1 < len(command):
+            return command[index + 1]
+    return default
+
+
+def valid_observation(source, value):
+    # The collector validates nested fields against the Go diagnostics types.
+    # Reject missing envelopes so a different local build can't poison the cache.
+    if source == 'gateway':
+        return value.get('version') == 1 and all(isinstance(value.get(key), dict) for key in ('gateway', 'history', 'relay'))
+    if source == 'auth':
+        return isinstance(value.get('state'), str) and type(value.get('stale')) is bool
+    accounts = value.get('accounts')
+    return ('allowance' in value and 'accounts' in value and isinstance(value.get('cache_keys'), dict)
+            and (accounts is None or isinstance(accounts, list) and all(isinstance(item, dict) and
+                 isinstance(item.get('id'), str) and isinstance(item.get('state'), str) for item in accounts)))

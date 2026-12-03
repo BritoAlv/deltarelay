@@ -53,7 +53,30 @@ export interface SystemStatus {
   go?: GoAllowance
   go_accounts?: GoAccountUsage[]
   topology?: TopologyStatus
+  contract_version?: 1
+  connection?: ConnectionState
+  dashboard_enabled?: boolean
+  action_availability?: Record<string, Record<string, SystemRule>>
+  settings_availability?: Record<"auto_reconnect" | "auto_wake", SystemRule>
+  last_operation?: SystemOperation | null
 }
+
+export interface SystemRule {
+  available: boolean
+  reason: string
+  confirmation_required: boolean
+}
+
+export interface SystemOperation {
+  id: string
+  request_id: string
+  target: string
+  action: string
+  status: "accepted" | "running" | "completed" | "failed" | "interrupted"
+  error: string
+}
+
+export const SYSTEM_VERSION_HEADER = "X-DeltaRelay-System-Version"
 
 const componentIDs = ["dashboard", "gate", "gateway", "tunnel", "relay", "opencode", "desktop", "openchamber"]
 export type RemoteCapability = "relay.ensure" | "relay.restart" | "host.wake" | "host.stop"
@@ -67,7 +90,7 @@ export function isGoAllowance(value: unknown): value is GoAllowance {
   return object(value) && isAllowanceMeter(value.rolling) && isAllowanceMeter(value.weekly) && isAllowanceMeter(value.monthly) && timestamp(value.checked_at) && typeof value.stale === "boolean"
 }
 
-function isGoAccountUsage(value: unknown): value is GoAccountUsage {
+export function isGoAccountUsage(value: unknown): value is GoAccountUsage {
   if (!object(value) || typeof value.label !== "string" || !value.label.trim() || [...value.label].length > 80 || /[\x00-\x1f\x7f-\x9f]/.test(value.label) || typeof value.active !== "boolean") return false
   if (value.id !== undefined && (typeof value.id !== "string" || !/^[a-f0-9]{32}$/.test(value.id))) return false
   if (typeof value.state !== "string" || !["ready", "unavailable", "invalid_key", "forbidden"].includes(value.state)) return false
@@ -80,14 +103,41 @@ export function supportsRemote(system: SystemStatus | null, capability: RemoteCa
   return Boolean(system?.remote.capabilities.includes(capability))
 }
 
+export function isAuthStatus(value: unknown): value is AuthStatus {
+  return object(value) && typeof value.state === "string" && typeof value.stale === "boolean"
+    && optionalTimestamp(value.expires_at) && optionalTimestamp(value.checked_at)
+}
+
+function isSystemRule(value: unknown): value is SystemRule {
+  return object(value) && typeof value.available === "boolean" && typeof value.reason === "string"
+    && value.available === !value.reason && typeof value.confirmation_required === "boolean"
+}
+
+function isSystemOperation(value: unknown): value is SystemOperation {
+  return object(value) && typeof value.id === "string" && /^[a-f0-9]{16}$/.test(value.id)
+    && typeof value.request_id === "string" && typeof value.target === "string" && typeof value.action === "string"
+    && ["accepted", "running", "completed", "failed", "interrupted"].includes(String(value.status)) && typeof value.error === "string"
+}
+
+export function isConnectionState(value: unknown): value is ConnectionState {
+  return typeof value === "string" && ["connected", "remote_stopped", "no_internet", "vps_unreachable", "unknown"].includes(value)
+}
+
 export function isSystemStatus(v: unknown): v is SystemStatus {
   if (!object(v) || v.version !== 2 || typeof v.managed !== "boolean" || !timestamp(v.collected_at) || typeof v.csrf_token !== "string" || !/^[a-f0-9]{64}$/.test(v.csrf_token) || !optionalString(v.error)) return false
   if (typeof v.internet_state !== "string" || !nullableTimestamp(v.internet_checked_at)) return false
-  if (!object(v.auth) || typeof v.auth.state !== "string" || typeof v.auth.stale !== "boolean" || !optionalTimestamp(v.auth.expires_at) || !optionalTimestamp(v.auth.checked_at)) return false
+  if (!isAuthStatus(v.auth)) return false
   if (v.go !== undefined && !isGoAllowance(v.go)) return false
   if (v.go_accounts !== undefined && (!Array.isArray(v.go_accounts) || !v.go_accounts.every(isGoAccountUsage))) return false
   if (!object(v.settings) || typeof v.settings.auto_reconnect !== "boolean" || typeof v.settings.auto_wake !== "boolean") return false
   if (v.topology !== undefined && !isTopology(v.topology)) return false
+  if (v.contract_version !== undefined && (v.contract_version !== 1 || !isConnectionState(v.connection)
+    || typeof v.dashboard_enabled !== "boolean" || !object(v.settings_availability)
+    || !isSystemRule(v.settings_availability.auto_reconnect) || !isSystemRule(v.settings_availability.auto_wake)
+    || !object(v.action_availability) || !object(v.action_availability.all)
+    || !isSystemRule(v.action_availability.all.start) || !isSystemRule(v.action_availability.all.stop)
+    || !Object.values(v.action_availability).every((rules) => object(rules) && Object.values(rules).every(isSystemRule))
+    || v.last_operation !== undefined && v.last_operation !== null && !isSystemOperation(v.last_operation))) return false
   if (!object(v.recovery) || typeof v.recovery.busy !== "boolean" || typeof v.recovery.phase !== "string" || typeof v.recovery.last_error !== "string" || !counters(v.recovery, ["attempts"]) || !nullableTimestamp(v.recovery.next_retry_at) || !nullableTimestamp(v.recovery.last_connected_at)) return false
   const remote = v.remote
   if (!object(remote) || typeof remote.id !== "string" || !/^[a-z][a-z0-9_-]{0,63}$/.test(remote.id) || typeof remote.label !== "string" || !remote.label.length || [...remote.label].length > 80 || /[\x00-\x1f\x7f-\x9f]/.test(remote.label)) return false
@@ -98,6 +148,7 @@ export function isSystemStatus(v: unknown): v is SystemStatus {
 export type ConnectionState = "connected" | "remote_stopped" | "no_internet" | "vps_unreachable" | "unknown"
 
 export function connectionState(system: SystemStatus): ConnectionState {
+  if (system.connection) return system.connection
   if (system.relay_state === "connected") return "connected"
   // A stopped host is a power state, not a transport failure, regardless of
   // which automatic recovery permissions are enabled.
@@ -220,6 +271,8 @@ export function controlError(code: string): string {
     command_timeout: "A configured service command timed out. Check the private supervisor/service logs.",
     operation_cancelled: "The operation was cancelled by shutdown. Check System controls for the current service and remote power states. Saved state was preserved.",
     operation_in_progress: "Another service operation is in progress. Wait for it to finish.",
+    confirmation_required: "Confirm the change before submitting it.",
+    dashboard_disabled: "The dashboard is disabled for this supervisor.",
     shutdown_not_configured: "System shutdown needs an explicit stop command for every managed local service. Configure the missing lifecycle actions; no services were stopped.",
     component_not_ready: "The component did not pass its local readiness check before the deadline. Automatic retries are bounded; inspect its node on the map.",
     component_stop_unverified: "A stop command completed, but the service could not be independently confirmed stopped. Automatic recovery remains paused; inspect the component before retrying.",
@@ -243,19 +296,24 @@ export function controlError(code: string): string {
 }
 
 export async function fetchSystem(signal: AbortSignal): Promise<SystemStatus> {
-  const response = await fetch("/api/system", { signal, cache: "no-store", credentials: "same-origin", redirect: "error" })
+  const response = await fetch("/api/system", { signal, cache: "no-store", credentials: "same-origin", redirect: "error", headers: { [SYSTEM_VERSION_HEADER]: "1" } })
   const data: unknown = await response.json()
   if (!response.ok || !isSystemStatus(data)) throw new Error("System controls are unavailable or incompatible. Restart the updated dashboard.")
   return data
 }
 
-export async function sendControl(path: "action" | "settings" | "setup", data: unknown, nonce: string): Promise<void> {
+export async function sendControl(path: "action" | "settings" | "setup", data: unknown, nonce: string, version?: 1): Promise<string | null> {
+  const headers: Record<string, string> = { "Content-Type": "application/json", "X-DeltaRelay-Control": nonce }
+  if (version) headers[SYSTEM_VERSION_HEADER] = String(version)
   const response = await fetch(`/api/system/${path}`, {
     method: "POST", credentials: "same-origin", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(6000),
-    headers: { "Content-Type": "application/json", "X-DeltaRelay-Control": nonce }, body: JSON.stringify(data),
+    headers, body: JSON.stringify(data),
   })
   if (!response.ok) {
     const answer: unknown = await response.json().catch(() => null)
     throw new Error(controlError(object(answer) && typeof answer.error === "string" ? answer.error : ""))
   }
+  if (!version || path === "settings") return null
+  const answer: unknown = await response.json()
+  return object(answer) && typeof answer.operation_id === "string" ? answer.operation_id : null
 }

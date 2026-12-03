@@ -1,4 +1,5 @@
 import { fetchSnapshot } from "../lib/api.js"
+import { fetchSystemHealth } from "../lib/health.js"
 import { historyHosts, relativeTime, trackedSessionCount } from "../lib/metrics.js"
 import { overviewData } from "../lib/overview.js"
 import { createPoller } from "../lib/polling.js"
@@ -14,11 +15,14 @@ import { mountStats } from "./features/stats.js"
 import { mountSystemStates } from "./features/system-states.js"
 import { mountTraffic } from "./features/traffic.js"
 import { mountOverviewUsage } from "./features/overview-usage.js"
+import { renderBrandStatus } from "./features/brand-status.js"
 
 export interface DashboardOptions {
   autoStart?: boolean
   refreshNote?: string
   waitingLabel?: string
+  /** Health uses the same diagnostics endpoint as the terminal client. */
+  systemHealth?: boolean
   /** Called after the local dashboard poller pauses or resumes. */
   onPauseChange?: (paused: boolean) => void
 }
@@ -46,6 +50,7 @@ export function startDashboard(doc: Document = document, options: DashboardOptio
   const statesRoot = doc.getElementById("system-states")
   const sessionsRoot = doc.getElementById("sessions")
   const healthRoot = doc.getElementById("system")
+  const sharedHealth = Boolean(healthRoot && options.systemHealth)
   if (!statsRoot && !trafficRoot && !statesRoot && !sessionsRoot && !healthRoot) {
     throw new Error("Dashboard page has no overview, traffic, system states, sessions, or system section")
   }
@@ -87,8 +92,11 @@ export function startDashboard(doc: Document = document, options: DashboardOptio
   const overviewUsageRoot = doc.getElementById("overview-model-usage")
   const overviewUsage = overviewUsageRoot ? mountOverviewUsage(overviewUsageRoot) : null
   const sessions = sessionsRoot && dialog ? mountSessions(sessionsRoot, dialog, { onHostChange: setHost }) : null
-  const health = healthRoot ? mountHealth(healthRoot) : null
-  const unsubscribe = systemObservations.subscribe((system) => {
+  const health = healthRoot ? mountHealth(healthRoot, sharedHealth) : null
+  const healthTimer = sharedHealth && autoStart ? view.setInterval(() => {
+    if (doc.visibilityState !== "hidden" && !state.paused) health?.renderAuth()
+  }, 1_000) : null
+  const unsubscribe = sharedHealth ? null : systemObservations.subscribe((system) => {
     state = { ...state, system }
     render()
   })
@@ -97,9 +105,10 @@ export function startDashboard(doc: Document = document, options: DashboardOptio
 
   function headerView(): HeaderView {
     const { snapshot, stale, paused, busy, host } = state
+    const collectedAt = state.health?.collected_at ?? snapshot?.collected_at
     return {
-      label: stale ? "Disconnected" : snapshot ? paused ? "Paused" : "Live" : "Connecting…",
-      updatedAt: snapshot ? `Updated ${relativeTime(snapshot.collected_at)}` : waitingLabel,
+      label: stale ? "Disconnected" : collectedAt ? paused ? "Paused" : "Live" : "Connecting…",
+      updatedAt: collectedAt ? `Updated ${relativeTime(collectedAt)}` : waitingLabel,
       paused,
       stale,
       busy,
@@ -118,6 +127,7 @@ export function startDashboard(doc: Document = document, options: DashboardOptio
     }
     if (hostScoped && state.snapshot) replaceViewParams(doc, "host", { host: state.host || null })
     header.render(headerView())
+    if (sharedHealth) renderBrandStatus(doc, state.health?.network ?? null, state.stale)
     const selectedRange = range?.render(state.snapshot, rangeClock)
     // A compact response belongs to the exact requested window. Do not show
     // zero totals from its intentionally empty request list while switching.
@@ -167,6 +177,11 @@ export function startDashboard(doc: Document = document, options: DashboardOptio
     const controller = new AbortController()
     const timeout = view.setTimeout(() => controller.abort(), 7000)
     try {
+      if (sharedHealth) {
+        const next = await fetchSystemHealth(controller.signal)
+        if (!destroyed && current === generation) state = { ...state, health: next, stale: false, error: "" }
+        return
+      }
       const requestedClock = Date.now()
       const requestedRange = range?.render(null, requestedClock)
       const next = await fetchSnapshot(controller.signal, { compact: true, range: requestedRange, host: state.host, now: requestedClock })
@@ -207,7 +222,8 @@ export function startDashboard(doc: Document = document, options: DashboardOptio
     destroy() {
       destroyed = true
       poller.stop()
-      unsubscribe()
+      unsubscribe?.()
+      if (healthTimer !== null) view.clearInterval(healthTimer)
       traffic?.destroy()
       systemStates?.destroy()
       range?.destroy()

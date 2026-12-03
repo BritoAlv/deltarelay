@@ -1,4 +1,4 @@
-.PHONY: build test race vet benchmark baseline-benchmark plugin-test plugin-config opencode-test recovery-test dashboard-install dashboard-build dashboard-test dashboard-browser-test verify
+.PHONY: build test race vet benchmark baseline-benchmark plugin-test plugin-config opencode-test recovery-test dashboard-install dashboard-build dashboard-test dashboard-browser-test install-cli uninstall-cli verify
 
 build:
 	go build -trimpath -o bin/deltarelay ./cmd/deltarelay
@@ -42,6 +42,12 @@ dashboard-test:
 
 dashboard-browser-test:
 	pnpm test:browser
+
+install-cli:
+	uv run ./deltarelay install-cli
+
+uninstall-cli:
+	uv run ./deltarelay install-cli --uninstall
 
 # Full offline matrix. Requires Go, Node, Python, and the documented pnpm
 # offline store; never uses real accounts, private profiles, or live services.

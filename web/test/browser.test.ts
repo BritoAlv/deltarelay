@@ -792,9 +792,15 @@ test("three system tabs support keyboard navigation and preserve selection durin
   await page.close()
 })
 
-test("settings autosave safely and show errors without leaving the Settings tab", async () => {
+test("settings use the shared availability rules and save just the changed value", async () => {
   const page = openPage("controls")
-  const status = systemStatus()
+  const enabled = { available: true, reason: "", confirmation_required: false }
+  const status = systemStatus({
+    contract_version: 1, connection: "connected", dashboard_enabled: true,
+    action_availability: { all: { start: { ...enabled, confirmation_required: true }, stop: { ...enabled, confirmation_required: true } } },
+    settings_availability: { auto_reconnect: enabled, auto_wake: { ...enabled, confirmation_required: true } },
+    settings: { auto_reconnect: true, auto_wake: true },
+  })
   let fail = false
   const writes: RequestInit[] = []
   page.setFetch((url, init) => {
@@ -804,7 +810,7 @@ test("settings autosave safely and show errors without leaving the Settings tab"
     writes.push(init)
     if (fail) throw new Error("Settings write failed")
     status.settings.auto_reconnect = false
-    return json({ accepted: true })
+    return json({ contract_version: 1, settings: status.settings, settings_availability: status.settings_availability })
   })
   const app = startSystemStatus(page.document, { autoStart: false })
   await app.refresh()
@@ -815,8 +821,8 @@ test("settings autosave safely and show errors without leaving the Settings tab"
   page.fire(input, "change")
   await waitForText(doc.querySelector("#control-notice"), /settings saved/i, "settings autosave")
   assert.equal(writes.length, 1)
-  assert.deepEqual(JSON.parse(String(writes[0]!.body)), { auto_reconnect: false, auto_wake: false })
-  assert.deepEqual(writes[0]!.headers, { "Content-Type": "application/json", "X-DeltaRelay-Control": status.csrf_token })
+  assert.deepEqual(JSON.parse(String(writes[0]!.body)), { auto_reconnect: false, confirmed: false })
+  assert.deepEqual(writes[0]!.headers, { "Content-Type": "application/json", "X-DeltaRelay-Control": status.csrf_token, "X-DeltaRelay-System-Version": "1" })
   assert.equal(doc.querySelector<HTMLElement>("#system-settings-view")!.hidden, false)
   assert.equal(doc.querySelector("#control-notice")!.closest('[role="tabpanel"]'), null, "save feedback is visible regardless of selected tab")
   await app.refresh()
@@ -827,6 +833,10 @@ test("settings autosave safely and show errors without leaving the Settings tab"
   assert.equal(doc.querySelector<HTMLElement>("#system-settings-view")!.hidden, false)
   assert.equal(doc.querySelector<HTMLElement>("#control-notice")!.hidden, false)
   assert.equal(input.checked, false, "failed changes return to the observed setting")
+  status.settings_availability!.auto_reconnect = { ...enabled, available: false, reason: "system_stopped" }
+  await app.refresh()
+  assert.equal(input.disabled, true)
+  assert.match(doc.querySelector("#settings-availability")?.textContent ?? "", /intentionally stopped/)
   app.destroy()
   await page.close()
 })
@@ -2266,24 +2276,30 @@ test("CSV export respects column filters", async () => {
   await page.close()
 })
 
-test("system health combines gateway diagnostics with supervisor network state", async () => {
+test("system health reads the shared contract and keeps provider metadata available during a gateway outage", async () => {
   const page = openPage("system")
   const snapshot = makeSnapshot(now)
   const status = systemStatus()
+  const { gateway, relay, providers, collected_at } = snapshot
+  const health = {
+    contract_version: 1, collected_at, connection: "connected", network: status, summary: "ok", storage_near_capacity: false,
+    diagnostics: { state: "ready", error: "", checked_at: collected_at, snapshot: {
+      version: 1, collected_at, gateway, relay, providers, history: { host: snapshot.history.host, persistent: true, persistence_error: false },
+    } },
+    auth: status.auth, go_usage: { state: "not_configured", checked_at: null, error: "", allowance: null, accounts: [] },
+  }
   page.setFetch((url) => {
-    if (url.startsWith("/api/dashboard?")) return json(snapshot)
-    if (url === "/api/system") return json(status)
+    if (url === "/api/system/health") return json(health)
     throw new Error(`Unexpected URL ${url}`)
   })
-  const system = startSystemStatus(page.document, { autoStart: false, manageHeader: false })
-  const dashboard = startDashboard(page.document, { autoStart: false })
-  await Promise.all([dashboard.refresh(), system.refresh()])
+  const dashboard = startDashboard(page.document, { autoStart: false, systemHealth: true })
+  await dashboard.refresh()
   const doc = page.document
   assert.match(doc.querySelector("#system-summary")?.textContent ?? "", /Relay checks passed/)
   assert.match(doc.querySelector("#system-cards")?.textContent ?? "", /Hostalpha/)
   assert.equal(doc.querySelector("#session-rows"), null)
   assert.equal(doc.querySelector("#stat-sessions"), null)
-  assert.deepEqual([...new Set(page.fetchCalls.map((call) => call.url))].sort(), ["/api/dashboard?compact=1", "/api/system"])
+  assert.deepEqual([...new Set(page.fetchCalls.map((call) => call.url))], ["/api/system/health"])
   const auth = doc.querySelector("#provider-auth")!
   assert.equal(auth.closest("article")?.querySelector("h3")?.textContent, "Provider details")
   assert.equal(auth.querySelector("#auth-state")?.textContent, "Current token")
@@ -2294,16 +2310,17 @@ test("system health combines gateway diagnostics with supervisor network state",
   assert.equal(doc.querySelector("#provider-auth"), auth)
   assert.equal(disclosure.open, true)
   status.auth.stale = true
-  await system.refresh()
+  await dashboard.refresh()
   assert.equal(auth.querySelector("#auth-state")?.textContent, "Stale metadata")
   assert.match(auth.querySelector("#auth-countdown")?.textContent ?? "", /^Last known:/)
   status.auth.stale = false
   status.auth.state = "needs_auth"
   status.auth.expires_at = undefined
-  await system.refresh()
+  page.setFetch(() => json({ ...health, summary: "unavailable", diagnostics: { state: "unavailable", checked_at: null, error: "gateway_unreachable", snapshot: null } }))
+  await dashboard.refresh()
+  assert.match(doc.querySelector("#system-summary")?.textContent ?? "", /Gateway diagnostics unavailable/)
   assert.equal(auth.querySelector("#auth-countdown")?.textContent, "Sign-in required")
   dashboard.destroy()
-  system.destroy()
   await page.close()
 })
 

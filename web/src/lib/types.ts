@@ -185,3 +185,7 @@ export interface Snapshot {
     persistence_error: boolean
   }
 }
+
+export type HealthDiagnostics = Pick<Snapshot, "version" | "collected_at" | "gateway" | "relay" | "providers"> & {
+  history: Pick<Snapshot["history"], "host" | "persistent" | "persistence_error">
+}

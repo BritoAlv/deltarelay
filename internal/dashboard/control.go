@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -29,33 +30,66 @@ type RemoteStatus struct {
 	Capabilities []string `json:"capabilities"`
 }
 
+const systemVersionHeader = "X-DeltaRelay-System-Version"
+
+type SystemRule struct {
+	Available            bool   `json:"available"`
+	Reason               string `json:"reason"`
+	ConfirmationRequired bool   `json:"confirmation_required"`
+}
+
+type SystemOperation struct {
+	ID        string `json:"id"`
+	RequestID string `json:"request_id"`
+	Target    string `json:"target"`
+	Action    string `json:"action"`
+	Status    string `json:"status"`
+	Error     string `json:"error"`
+}
+
+type SettingsValues struct {
+	AutoReconnect bool `json:"auto_reconnect"`
+	AutoWake      bool `json:"auto_wake"`
+}
+
+type SystemSettings struct {
+	ContractVersion      int                   `json:"contract_version"`
+	Settings             SettingsValues        `json:"settings"`
+	SettingsAvailability map[string]SystemRule `json:"settings_availability"`
+}
+
+type SystemRecovery struct {
+	Busy            bool    `json:"busy"`
+	Phase           string  `json:"phase"`
+	Attempts        int     `json:"attempts"`
+	LastError       string  `json:"last_error"`
+	LastConnectedAt *string `json:"last_connected_at"`
+	NextRetryAt     *string `json:"next_retry_at"`
+}
+
 type SystemStatus struct {
-	Version     int    `json:"version"`
-	Managed     bool   `json:"managed"`
-	CollectedAt string `json:"collected_at"`
-	CSRFToken   string `json:"csrf_token"`
-	Error       string `json:"error,omitempty"`
-	Settings    struct {
-		AutoReconnect bool `json:"auto_reconnect"`
-		AutoWake      bool `json:"auto_wake"`
-	} `json:"settings"`
-	Recovery struct {
-		Busy            bool    `json:"busy"`
-		Phase           string  `json:"phase"`
-		Attempts        int     `json:"attempts"`
-		LastError       string  `json:"last_error"`
-		LastConnectedAt *string `json:"last_connected_at"`
-		NextRetryAt     *string `json:"next_retry_at"`
-	} `json:"recovery"`
-	RelayState        string            `json:"relay_state"`
-	InternetState     string            `json:"internet_state"`
-	InternetCheckedAt *string           `json:"internet_checked_at"`
-	Remote            RemoteStatus      `json:"remote"`
-	Components        []ComponentStatus `json:"components"`
-	Auth              AuthStatus        `json:"auth"`
-	Go                *GoAllowance      `json:"go,omitempty"`
-	GoAccounts        []GoAccountUsage  `json:"go_accounts,omitempty"`
-	Topology          *TopologyStatus   `json:"topology,omitempty"`
+	Version              int                              `json:"version"`
+	Managed              bool                             `json:"managed"`
+	CollectedAt          string                           `json:"collected_at"`
+	CSRFToken            string                           `json:"csrf_token"`
+	Error                string                           `json:"error,omitempty"`
+	Settings             SettingsValues                   `json:"settings"`
+	Recovery             SystemRecovery                   `json:"recovery"`
+	RelayState           string                           `json:"relay_state"`
+	InternetState        string                           `json:"internet_state"`
+	InternetCheckedAt    *string                          `json:"internet_checked_at"`
+	Remote               RemoteStatus                     `json:"remote"`
+	Components           []ComponentStatus                `json:"components"`
+	Auth                 AuthStatus                       `json:"auth"`
+	Go                   *GoAllowance                     `json:"go,omitempty"`
+	GoAccounts           []GoAccountUsage                 `json:"go_accounts,omitempty"`
+	Topology             *TopologyStatus                  `json:"topology,omitempty"`
+	ContractVersion      int                              `json:"contract_version,omitempty"`
+	Connection           string                           `json:"connection,omitempty"`
+	DashboardEnabled     *bool                            `json:"dashboard_enabled,omitempty"`
+	ActionAvailability   map[string]map[string]SystemRule `json:"action_availability,omitempty"`
+	SettingsAvailability map[string]SystemRule            `json:"settings_availability,omitempty"`
+	LastOperation        *SystemOperation                 `json:"last_operation,omitempty"`
 }
 
 var remoteID = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
@@ -96,12 +130,28 @@ func controlClient(socket string) *http.Client {
 	return &http.Client{Transport: transport, Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
-func (h *Handler) system(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) supervisorRequest(ctx context.Context, method, path string, body []byte, versioned bool) (*http.Response, error) {
+	request, err := http.NewRequestWithContext(ctx, method, "http://supervisor"+path, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	if versioned {
+		request.Header.Set(systemVersionHeader, "1")
+	}
+	if path == "/status" {
+		request.Header.Set("X-DeltaRelay-Frontend", "dashboard")
+	}
+	return h.control.Do(request)
+}
+
+func (h *Handler) supervisorStatus(ctx context.Context, versioned bool) SystemStatus {
 	result := SystemStatus{Version: 2, CollectedAt: time.Now().UTC().Format(time.RFC3339), Components: []ComponentStatus{}, Error: "controls_not_configured", Remote: RemoteStatus{ID: "configured", Label: "Remote host", HostState: "unknown", Capabilities: []string{}}}
 	if h.control != nil {
 		result.Error = "supervisor_unavailable"
-		request, _ := http.NewRequestWithContext(r.Context(), http.MethodGet, "http://supervisor/status", nil)
-		response, err := h.control.Do(request)
+		response, err := h.supervisorRequest(ctx, http.MethodGet, "/status", nil, versioned)
 		if err == nil {
 			defer response.Body.Close()
 			data, readErr := io.ReadAll(io.LimitReader(response.Body, 65537))
@@ -112,9 +162,20 @@ func (h *Handler) system(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	return result
+}
+
+func (h *Handler) system(w http.ResponseWriter, r *http.Request) {
+	versioned := r.Header.Get(systemVersionHeader) == "1"
+	result := h.supervisorStatus(r.Context(), versioned)
 	result.CSRFToken = h.nonce
-	result.Auth = h.authStatus(r.Context())
-	result.Go, result.GoAccounts = h.goAllowances(r.Context())
+	if result.ContractVersion == 1 {
+		// A current client gets provider readings from the shared health API.
+		result.Auth = AuthStatus{State: "not_configured"}
+	} else {
+		result.Auth = h.authStatus(r.Context())
+		result.Go, result.GoAccounts = h.goAllowances(r.Context())
+	}
 	w.Header().Set("Content-Type", "application/json")
 	if r.Method != http.MethodHead {
 		_ = json.NewEncoder(w).Encode(result)
@@ -154,28 +215,100 @@ func (h *Handler) writeControl(w http.ResponseWriter, r *http.Request) {
 	}
 	// The supervisor validates fixed schemas, including the setup destination.
 	// No shell commands, incoming headers, or queries follow.
-	request, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, "http://supervisor"+path, bytes.NewReader(data))
-	request.Header.Set("Content-Type", "application/json")
-	response, err := h.control.Do(request)
+	versioned := r.Header.Get(systemVersionHeader) == "1"
+	response, err := h.supervisorRequest(r.Context(), http.MethodPost, path, data, versioned)
 	if err != nil {
 		writeUnavailable(w, 503, "supervisor_unavailable")
 		return
 	}
 	defer response.Body.Close()
-	var answer struct {
-		Accepted bool   `json:"accepted"`
-		Error    string `json:"error,omitempty"`
-	}
-	if json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&answer) != nil {
+	reply, err := io.ReadAll(io.LimitReader(response.Body, 4097))
+	if err != nil || len(reply) > 4096 {
 		writeUnavailable(w, 502, "invalid_supervisor_response")
 		return
 	}
 	status := response.StatusCode
+	if status == 200 && versioned && path == "/settings" {
+		if state, ok := decodeSystemSettings(reply); ok {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(state)
+		} else {
+			writeUnavailable(w, 502, "invalid_supervisor_response")
+		}
+		return
+	}
 	if status != 202 && status != 400 && status != 409 {
 		writeUnavailable(w, 502, "supervisor_unavailable")
 		return
 	}
+	var answer struct {
+		Accepted        bool   `json:"accepted"`
+		Error           string `json:"error,omitempty"`
+		ContractVersion int    `json:"contract_version,omitempty"`
+		OperationID     string `json:"operation_id,omitempty"`
+	}
+	if json.Unmarshal(reply, &answer) != nil || status == 202 &&
+		(!answer.Accepted || versioned && (answer.ContractVersion != 1 || !recoveryOperationID.MatchString(answer.OperationID))) ||
+		status != 202 && (answer.Error == "" || !safeCode.MatchString(answer.Error)) {
+		writeUnavailable(w, 502, "invalid_supervisor_response")
+		return
+	}
+	if !versioned {
+		answer.ContractVersion, answer.OperationID = 0, ""
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(answer)
+}
+
+func (h *Handler) systemRead(w http.ResponseWriter, r *http.Request) {
+	path := strings.TrimPrefix(r.URL.Path, "/api/system")
+	if r.URL.RawQuery != "" || path != "/settings" && !recoveryOperationID.MatchString(strings.TrimPrefix(path, "/operations/")) {
+		writeUnavailable(w, http.StatusBadRequest, "invalid_request")
+		return
+	}
+	if h.control == nil {
+		writeUnavailable(w, http.StatusServiceUnavailable, "controls_not_configured")
+		return
+	}
+	response, err := h.supervisorRequest(r.Context(), http.MethodGet, path, nil, true)
+	if err != nil {
+		writeUnavailable(w, http.StatusServiceUnavailable, "supervisor_unavailable")
+		return
+	}
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusNotFound {
+		code := "unsupported_system_version"
+		if path != "/settings" {
+			code = "operation_not_found"
+		}
+		writeUnavailable(w, http.StatusNotFound, code)
+		return
+	}
+	reply, err := io.ReadAll(io.LimitReader(response.Body, 4097))
+	if err == nil && len(reply) <= 4096 && response.StatusCode == http.StatusOK {
+		var data any
+		if path == "/settings" {
+			if settings, ok := decodeSystemSettings(reply); ok {
+				data = settings
+			}
+		} else {
+			var result struct {
+				SystemOperation
+				ContractVersion int `json:"contract_version"`
+			}
+			if json.Unmarshal(reply, &result) == nil && result.ContractVersion == 1 &&
+				validSystemOperation(&result.SystemOperation) && path == "/operations/"+result.ID {
+				data = result
+			}
+		}
+		if data != nil {
+			w.Header().Set("Content-Type", "application/json")
+			if r.Method != http.MethodHead {
+				_ = json.NewEncoder(w).Encode(data)
+			}
+			return
+		}
+	}
+	writeUnavailable(w, http.StatusBadGateway, "invalid_supervisor_response")
 }

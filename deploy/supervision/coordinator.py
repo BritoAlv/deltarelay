@@ -270,6 +270,8 @@ class Coordinator:
         # system or recovery. Use their component Start action instead.
         order = ('dashboard', 'gate', 'gateway', 'opencode')
         for name in order:
+            if name == 'dashboard' and not s.state.dashboard_is_enabled():
+                continue
             spec = s.config['components'].get(name, {})
             if s.state.wanted(name) and (spec.get('command') or spec.get('start_command')):
                 try:

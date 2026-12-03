@@ -121,7 +121,12 @@ def snapshot(state):
         # lifecycle action is both configured and currently meaningful. Restart is
         # disruption control, not recovery, and therefore shown only when running.
         if managed and name not in ('dashboard', 'supervisor'):
-            actions.append('stop' if lifecycle in ('running', 'started', 'starting') else 'start')
+            if lifecycle in ('running', 'started', 'starting'):
+                spec = state._specs.get(name, {})
+                if spec.get('command') or spec.get('stop_command'):
+                    actions.append('stop')
+            else:
+                actions.append('start')
             actions.append('recover')
         if state._can_restart.get(name, False) and lifecycle in ('running', 'started'):
             actions.append('restart')

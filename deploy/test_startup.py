@@ -132,7 +132,7 @@ class LauncherTest(unittest.TestCase):
         self.save()
         with patch.dict(os.environ, {'REMOTE_PROVIDER_TOKEN': 'opted-in', 'OPENAI_API_KEY': 'private'}):
             launcher.start(self.root, self.path, no_dashboard=True, no_desktop=True)
-        build.assert_called_once_with(self.root)
+        build.assert_called_once_with(self.root, report=None, dashboard=False)
         args = popen.call_args.args[0]
         self.assertEqual(args[:2], [sys.executable, '-B'])
         self.assertIn(str(self.path), args)

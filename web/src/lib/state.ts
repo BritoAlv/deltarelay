@@ -1,4 +1,5 @@
 import { Channel } from "./events.js"
+import type { SystemHealth } from "./health.js"
 import type { AuthStatus, ConnectionState, GoAccountUsage, GoAllowance } from "./system.js"
 import type { OpenCodeSessions, Snapshot } from "./types.js"
 
@@ -51,6 +52,7 @@ export interface DashboardViewState {
   catalog?: OpenCodeSessions | null
   /** Catalog-specific failure, kept separate from gateway snapshot staleness. */
   catalogError?: string
+  health?: SystemHealth | null
 }
 
 export type DataPhase = "loading" | "unavailable" | "ready"
