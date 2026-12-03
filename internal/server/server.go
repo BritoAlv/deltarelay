@@ -65,7 +65,7 @@ type Server struct {
 	mailbox           *mailbox.Mailbox
 	maxJournalRecords int
 	jobs              *jobService
-	processUsage      atomic.Pointer[protocol.ProcessUsage]
+	resources         atomic.Pointer[resourceUsage]
 	stopSampling      context.CancelFunc
 }
 
@@ -154,11 +154,11 @@ func New(config Config) (*Server, error) {
 	s.handle("GET /requests/{id}/response", s.requestResponse)
 	s.handle("POST /requests/{id}/ack", s.acknowledge)
 	s.handle("POST /requests/{id}/cancel", s.cancelRequest)
-	s.startProcessSampling(config.Context)
+	s.startResourceSampling(config.Context)
 	return s, nil
 }
 
-// Close stops process sampling, cancels running provider jobs, and waits for their terminal records.
+// Close stops resource sampling, cancels running provider jobs, and waits for their terminal records.
 func (s *Server) Close() {
 	s.stopSampling()
 	s.jobs.Close()

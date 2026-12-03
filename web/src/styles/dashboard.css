@@ -1995,6 +1995,9 @@
     color: var(--text);
     font-size: 11px;
   }
+  .remote-host-facts { grid-area: facts; min-width: 0; }
+  .host-usage { border-bottom: 1px solid var(--border); padding-bottom: 8px; margin-bottom: 9px; }
+  .host-usage-sample { margin-top: 5px; color: var(--muted); font-size: 11px; }
   .system-grid > .system-card:nth-child(-n + 3) .storage-meter {
     grid-area: storage;
     height: 3px;

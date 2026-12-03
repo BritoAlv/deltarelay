@@ -18,6 +18,14 @@ const pollTimeout = 20 * time.Second
 func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 	limits := s.mailbox.Limits()
 	used, limit := s.store.Usage()
+	resources := s.resources.Load()
+	var hostUsage *protocol.HostUsage
+	if resources.host != nil {
+		host := *resources.host
+		host.Stale = time.Since(host.SampledAt) > 2*resourceSampleInterval
+		host.SampledAt = host.SampledAt.UTC()
+		hostUsage = &host
+	}
 	writeJSON(w, http.StatusOK, protocol.Info{
 		Version: protocol.RelayVersion, ChunkVersion: protocol.Version, StateID: s.mailbox.StateID(), Forwarding: s.policy.Enabled(),
 		Capabilities: []string{"durable-mailbox", "idempotent-submit", "response-offsets", "body-ranges", "explicit-cancel", "receipt-ack"},
@@ -26,7 +34,7 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 		ResponseSegmentBytes: protocol.ResponseSegmentBytes, PollTimeoutSeconds: int(pollTimeout / time.Second),
 		ResponseStorageBytes: s.mailbox.Usage(), RetentionSeconds: max(1, int64(limits.Retention/time.Second)), MaxRuntimeSeconds: max(1, int64(s.jobs.MaxRuntime()/time.Second)),
 		MaxConcurrent: s.jobs.MaxConcurrent(), MaxJournalRecords: s.maxJournalRecords, CacheBytes: used, MaxCacheBytes: limit,
-		Process: s.processUsage.Load(),
+		Process: &resources.process, HostUsage: hostUsage,
 	})
 }
 

@@ -58,6 +58,25 @@ function traffic(value: unknown): boolean {
   return object(value) && trafficSeries(value.hourly, 3600) && trafficSeries(value.daily, 86400)
 }
 
+function hostUsage(value: unknown): boolean {
+  if (!object(value) || !timestamp(value.sampled_at) || (value.stale !== undefined && typeof value.stale !== "boolean")) return false
+  const { logical_cpus, cpu, memory } = value
+  if (logical_cpus === undefined && memory === undefined) return false
+  if (logical_cpus !== undefined && (!nonnegativeInteger(logical_cpus) || logical_cpus === 0)) return false
+  if (cpu !== undefined) {
+    if (logical_cpus === undefined || !object(cpu)) return false
+    if (typeof cpu.percent !== "number" || !Number.isFinite(cpu.percent) || cpu.percent < 0 || cpu.percent > 100) return false
+    if (!nonnegativeInteger(cpu.window_ms) || cpu.window_ms === 0) return false
+  }
+  if (memory !== undefined) {
+    if (!object(memory) || !counters(memory, ["total_bytes", "available_bytes"])) return false
+    const total = memory.total_bytes as number
+    const available = memory.available_bytes as number
+    if (!Number.isSafeInteger(total) || !Number.isSafeInteger(available) || total === 0 || available > total) return false
+  }
+  return true
+}
+
 // Reject incompatible/partial diagnostics rather than quietly showing false 0s.
 export function isSnapshot(value: unknown): value is Snapshot {
   if (!object(value) || value.version !== 1 || !timestamp(value.collected_at)) return false
@@ -81,6 +100,7 @@ export function isSnapshot(value: unknown): value is Snapshot {
     const cpu = process.cpu_percent
     if (cpu !== undefined && (typeof cpu !== "number" || !Number.isFinite(cpu) || cpu < 0)) return false
   }
+  if (relay.health.host_usage !== undefined && !hostUsage(relay.health.host_usage)) return false
   if (!object(history) || history.version !== 1 || !hostLabel(history.host) || !timestamp(history.since) || !object(history.totals) || !counters(history.totals, totalKeys) || !optionalLegacy(history.totals)) return false
   if (outcomes(history.totals) > (history.totals.requests as number)) return false
   if (history.host_totals !== undefined) {

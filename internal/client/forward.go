@@ -314,7 +314,8 @@ type Health struct {
 	PendingCancellations    int    `json:"pending_cancellations"`
 	ControlError            string `json:"control_error,omitempty"`
 
-	Process *protocol.ProcessUsage `json:"process,omitempty"`
+	Process   *protocol.ProcessUsage `json:"process,omitempty"`
+	HostUsage *protocol.HostUsage    `json:"host_usage,omitempty"`
 }
 
 func (c *Client) Health(ctx context.Context) (Health, error) {
@@ -322,5 +323,5 @@ func (c *Client) Health(ctx context.Context) (Health, error) {
 	pending, controlError := c.ControlStatus()
 	return Health{Version: info.Version, StateID: info.StateID, Forwarding: info.Forwarding, CacheBytes: info.CacheBytes, MaxCacheBytes: info.MaxCacheBytes,
 		ResponseStorageBytes: info.ResponseStorageBytes, MaxResponseStorageBytes: info.MaxResponseStorageBytes,
-		PendingCancellations: pending, ControlError: controlError, Process: info.Process}, err
+		PendingCancellations: pending, ControlError: controlError, Process: info.Process, HostUsage: info.HostUsage}, err
 }

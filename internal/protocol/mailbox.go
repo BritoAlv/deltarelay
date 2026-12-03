@@ -1,6 +1,9 @@
 package protocol
 
-import "net/http"
+import (
+	"net/http"
+	"time"
+)
 
 // RelayVersion versions the mailbox contract. The immutable chunk/manifest
 // encoding remains Version (1), independently of the HTTP API version.
@@ -42,13 +45,34 @@ type Info struct {
 	CacheBytes              int64    `json:"cache_bytes"`
 	MaxCacheBytes           int64    `json:"max_cache_bytes"`
 
-	Process *ProcessUsage `json:"process,omitempty"`
+	Process   *ProcessUsage `json:"process,omitempty"`
+	HostUsage *HostUsage    `json:"host_usage,omitempty"`
 }
 
 // ProcessUsage describes the relay process. Unavailable measurements are omitted.
 type ProcessUsage struct {
 	CPUPercent *float64 `json:"cpu_percent,omitempty"` // ~15-second average; 100% is one logical CPU.
 	RSSBytes   *uint64  `json:"rss_bytes,omitempty"`   // Resident memory, including shared pages.
+}
+
+// HostUsage describes the machine running the relay. CPU needs two samples;
+// the logical CPU count and memory can be reported from the first sample.
+type HostUsage struct {
+	SampledAt   time.Time        `json:"sampled_at"`
+	LogicalCPUs int              `json:"logical_cpus,omitempty"`
+	CPU         *HostCPUUsage    `json:"cpu,omitempty"`
+	Memory      *HostMemoryUsage `json:"memory,omitempty"`
+	Stale       bool             `json:"stale,omitempty"`
+}
+
+type HostCPUUsage struct {
+	Percent  float64 `json:"percent"` // 0–100 across all logical CPUs.
+	WindowMS int64   `json:"window_ms"`
+}
+
+type HostMemoryUsage struct {
+	TotalBytes     uint64 `json:"total_bytes"`
+	AvailableBytes uint64 `json:"available_bytes"` // Includes memory the OS can reclaim.
 }
 
 // RequestStatus contains no provider credentials, original URL or request body.

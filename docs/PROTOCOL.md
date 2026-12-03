@@ -50,7 +50,7 @@ section 8.
 
 | Method and path | Purpose |
 | --- | --- |
-| `GET /info` | Protocol, identity, capabilities, and limits. Requires bearer auth only. |
+| `GET /info` | Protocol, identity, capabilities, limits, and optional resource diagnostics. Requires bearer auth only. |
 | `POST /missing` | Return the unique chunks the server lacks. |
 | `POST /chunks` | Upload a binary chunk batch (`DRLY0001` framing). |
 | `POST /assemble` | Verify a complete body manifest and persist it. |
@@ -66,6 +66,13 @@ Discovery and submission use `version: 2`; manifests use `version: 1` and chunk
 batches use `application/vnd.deltarelay.chunks.v1`. These identify the active
 formats, not alternative APIs. Their bytes, persisted fingerprints, relay
 identity, journal claims, and mailbox records remain unchanged by URL cleanup.
+
+`GET /info` can include `host_usage` with `sampled_at`, `logical_cpus`, a
+`cpu` utilization percentage and `window_ms`, and `memory` total and available
+bytes. The CPU percentage is time spent executing work divided by total time
+across all online logical CPUs. Idle, I/O wait, and steal count only toward
+total time. Unavailable measurements are omitted, and `stale: true` marks a
+sample that is more than two sampling intervals old.
 
 ### Request states
 

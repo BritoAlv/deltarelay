@@ -12,34 +12,54 @@ import (
 	"deltarelay/internal/protocol"
 )
 
-const processSampleInterval = 15 * time.Second
+const resourceSampleInterval = 15 * time.Second
+
+type resourceUsage struct {
+	process protocol.ProcessUsage
+	host    *protocol.HostUsage
+}
 
 // Sample independently of /info traffic so each consumer sees the same recent
 // reading and health checks never need to wait for a CPU measurement.
-func (s *Server) startProcessSampling(parent context.Context) {
+func (s *Server) startResourceSampling(parent context.Context) {
 	ctx, cancel := context.WithCancel(parent)
 	s.stopSampling = cancel
-	s.processUsage.Store(&protocol.ProcessUsage{RSSBytes: processRSS()})
 
+	var previousAt time.Time
+	var previousProcessCPU time.Duration
+	var previousProcessOK bool
+	var previousHostCPU hostCPUCounters
+	sample := func() {
+		now := time.Now()
+		elapsed := now.Sub(previousAt)
+		processCPU, ok := processCPUTime()
+		hostCPU := readHostCPU()
+		memory := readHostMemory()
+		usage := &resourceUsage{process: protocol.ProcessUsage{RSSBytes: processRSS()}}
+		if ok && previousProcessOK && elapsed > 0 && processCPU >= previousProcessCPU {
+			percent := 100 * float64(processCPU-previousProcessCPU) / float64(elapsed)
+			usage.process.CPUPercent = &percent
+		}
+		if hostCPU.logicalCPUs > 0 || memory != nil {
+			usage.host = &protocol.HostUsage{
+				SampledAt: now, LogicalCPUs: hostCPU.logicalCPUs,
+				CPU: hostCPU.usageSince(previousHostCPU, elapsed), Memory: memory,
+			}
+		}
+		s.resources.Store(usage)
+		previousAt, previousProcessCPU, previousProcessOK, previousHostCPU = now, processCPU, ok, hostCPU
+	}
+
+	sample()
 	go func() {
-		previousAt := time.Now()
-		previousCPU, previousOK := processCPUTime()
-		ticker := time.NewTicker(processSampleInterval)
+		ticker := time.NewTicker(resourceSampleInterval)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				now := time.Now()
-				cpu, ok := processCPUTime()
-				usage := &protocol.ProcessUsage{RSSBytes: processRSS()}
-				if elapsed := now.Sub(previousAt); ok && previousOK && elapsed > 0 && cpu >= previousCPU {
-					percent := 100 * float64(cpu-previousCPU) / float64(elapsed)
-					usage.CPUPercent = &percent
-				}
-				s.processUsage.Store(usage)
-				previousAt, previousCPU, previousOK = now, cpu, ok
+				sample()
 			}
 		}
 	}()

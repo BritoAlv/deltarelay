@@ -2334,6 +2334,53 @@ test("system health distinguishes measured relay resource usage from unavailable
   }
 })
 
+test("system health reports whole-host usage and sample freshness", async () => {
+  const page = openPage("system")
+  const snapshot = makeSnapshot(now)
+  const usage: NonNullable<typeof snapshot.relay.health.host_usage> = {
+    sampled_at: new Date(now - 2000).toISOString(),
+    logical_cpus: 4,
+    memory: { total_bytes: 8 * 1024 ** 3, available_bytes: 5 * 1024 ** 3 },
+  }
+  snapshot.relay.health.host_usage = usage
+  snapshot.relay.health.process = { cpu_percent: 0.2, rss_bytes: 10 * 1024 ** 2 }
+  page.setFetch(() => json(snapshot))
+  const dashboard = startDashboard(page.document, { autoStart: false })
+  const fact = (label: string) => [...page.document.querySelectorAll("#system-cards dt")]
+    .find((term) => term.textContent === label)?.nextElementSibling?.textContent
+  try {
+    await dashboard.refresh()
+    assert.equal(fact("Host CPU"), "Sampling… · 4 vCPUs")
+    assert.equal(fact("Host RAM"), "3\u00a0GiB of 8\u00a0GiB used (37.5%)")
+    assert.equal(fact("RAM available"), "5\u00a0GiB")
+    assert.equal(fact("Relay RAM (RSS)"), "10\u00a0MiB")
+    assert.equal(page.document.querySelector(".host-usage time")?.getAttribute("datetime"), usage.sampled_at)
+
+    usage.cpu = { percent: 0, window_ms: 15400 }
+    usage.stale = true
+    await dashboard.refresh()
+    assert.equal(fact("Host CPU"), "0% · 4 vCPUs · 15.4\u00a0s avg")
+    assert.equal(fact("Relay CPU (15s avg)"), "0.2% of 1 vCPU")
+    assert.match(page.document.querySelector(".host-usage-sample")?.textContent ?? "", /Stale/)
+
+    usage.stale = false
+    await dashboard.refresh()
+    page.setFetch(() => json({}, 502))
+    await dashboard.refresh()
+    assert.match(page.document.querySelector(".host-usage-sample")?.textContent ?? "", /Stale/)
+
+    delete snapshot.relay.health.host_usage
+    page.setFetch(() => json(snapshot))
+    await dashboard.refresh()
+    assert.equal(fact("Host CPU"), "Unavailable")
+    assert.equal(fact("Host RAM"), "Unavailable")
+    assert.equal(fact("Relay RAM (RSS)"), "10\u00a0MiB")
+  } finally {
+    dashboard.destroy()
+    await page.close()
+  }
+})
+
 test("provider details shows the OpenCode Go allowance and switches provider tabs", async () => {
   const page = openPage("system")
   const snapshot = makeSnapshot(now)

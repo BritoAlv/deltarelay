@@ -149,6 +149,13 @@ export interface Snapshot {
       pending_cancellations: number
       control_error?: string
       process?: { cpu_percent?: number; rss_bytes?: number }
+      host_usage?: {
+        sampled_at: string
+        logical_cpus?: number
+        cpu?: { percent: number; window_ms: number }
+        memory?: { total_bytes: number; available_bytes: number }
+        stale?: boolean
+      }
     }
   }
   providers: {
