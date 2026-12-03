@@ -1763,8 +1763,8 @@
 
   /* --------------------------------------------------- session filters -- */
 
-  .th-tools { display: flex; align-items: center; gap: 1px; width: 100%; min-width: 0; }
-  .th-tools .table-sort { flex: 1 1 auto; min-width: 0; }
+  .th-tools { display: flex; align-items: center; gap: 1px; }
+  .th-tools .table-sort { flex: 1 0 auto; white-space: nowrap; }
   th.number .th-tools .table-sort { justify-content: flex-end; }
   .column-filter {
     position: relative;
@@ -2106,7 +2106,7 @@
 
   .components-panel { margin-top: 18px; }
   .components-panel .table-toolbar h3 { margin-right: 8px; font-size: 14px; }
-  .components-panel table { min-width: 900px; table-layout: fixed; }
+  .components-panel table { min-width: 900px; }
   .components-panel th, .components-panel td { padding-inline: 10px; }
   .component-name-column { width: 175px; }
   .component-type-column { width: 95px; }
@@ -2125,6 +2125,8 @@
   .component-icon { display: grid; place-items: center; flex: 0 0 28px; height: 28px; color: var(--muted); }
   .component-name:hover .component-icon { color: var(--accent); }
   .component-description { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* Names and descriptions truncate instead of setting the columns' minimum widths. */
+  .component-name, .component-description { contain: inline-size; }
   .components-panel td[data-component-type], .components-panel td[data-component-location] { white-space: normal; line-height: 1.3; }
   .component-status { display: inline-flex; align-items: center; gap: 6px; font-size: 10.5px; font-weight: 500; line-height: 1.3; white-space: normal; }
   .component-status::before { content: ""; width: 5px; height: 5px; flex-shrink: 0; border-radius: 50%; background: currentColor; }
@@ -2481,7 +2483,7 @@
     cursor: pointer;
   }
   .table-sort:hover { color: var(--text); }
-  th.number .table-sort { width: 100%; justify-content: flex-end; }
+  th.number > .table-sort { width: 100%; justify-content: flex-end; }
   .sort-indicator {
     display: inline-flex;
     flex-direction: column;
