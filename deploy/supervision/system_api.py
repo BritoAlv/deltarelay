@@ -5,6 +5,10 @@ SYSTEM_VERSION_HEADER = 'X-DeltaRelay-System-Version'
 
 
 def connection_state(snapshot):
+    if snapshot.get('system_connected') is True:
+        return 'connected'
+    if snapshot.get('system_connected') is False and snapshot['relay_state'] == 'connected':
+        return 'not_ready'
     if snapshot['relay_state'] == 'connected':
         return 'connected'
     if snapshot['remote']['host_state'] == 'stopped':

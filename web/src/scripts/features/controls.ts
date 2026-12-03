@@ -98,7 +98,8 @@ export function mountControls({ root, onRefresh, onAction }: ControlsOptions): C
   function renderInspector(node: TopologyNode | undefined) {
     setText("node-inspector-title", node?.label ?? "Waiting for component contracts")
     setText("node-inspector-description", controlComponents.find((component) => component.id === inspected)?.description ?? "")
-    requiredById(root, "node-inspector-status").innerHTML = node ? `${stale || observationStale(node, system!.collected_at) ? `${dataValue("Stale observation")} ` : ""}${dataValue(`State: ${node.lifecycle.replaceAll("_", " ")}`)} ${dataValue(`Readiness: ${node.readiness.replaceAll("_", " ")}`)}` : "An updated supervisor publishes the complete topology and supported actions."
+    const lifecycleLabel = node?.id === "remote" ? "Power state" : "State"
+    requiredById(root, "node-inspector-status").innerHTML = node ? `${stale || observationStale(node, system!.collected_at) ? `${dataValue("Stale observation")} ` : ""}${dataValue(`${lifecycleLabel}: ${node.lifecycle.replaceAll("_", " ")}`)} ${dataValue(`Readiness: ${node.readiness.replaceAll("_", " ")}`)}` : "An updated supervisor publishes the complete topology and supported actions."
     setText("node-inspector-detail", node?.detail ?? "No component state or connectivity will be invented while the supervisor is unavailable.")
     const meta = requiredById(root, "node-inspector-meta")
     const boundary = node?.id === "tunnel" ? transportBoundary(node) : mapBoundaries.find((item) => inspected && item.members.includes(inspected))
@@ -161,10 +162,11 @@ export function mountControls({ root, onRefresh, onAction }: ControlsOptions): C
       badge.textContent = stale ? "Stale"
         : stopped || remoteStopped ? shutdownLabel
           : system.recovery.busy ? "Recovering"
-            : connection === "connected" ? "Relay connected"
-              : connection === "remote_stopped" ? "Remote host stopped"
-                : connection === "no_internet" ? "Waiting for network" : "Connection unavailable"
-      badge.className = `status-pill ${!stale && !stopped && connection === "connected" ? "good" : "neutral"}`
+            : connection === "connected" ? "System connected"
+              : connection === "not_ready" ? "System not connected"
+                : connection === "remote_stopped" ? "Remote host stopped"
+                  : connection === "no_internet" ? "Waiting for network" : "Connection unavailable"
+      badge.className = `status-pill ${!stale && !stopped && connection === "connected" ? "good" : !stale && connection === "not_ready" ? "warning" : "neutral"}`
       const run = topology?.run
       const current = topology?.nodes.find((node) => node.id === run?.current_component)
       const operation = system.last_operation

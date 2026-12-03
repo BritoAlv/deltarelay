@@ -15,7 +15,7 @@ import { mountStats } from "./features/stats.js"
 import { mountSystemStates } from "./features/system-states.js"
 import { mountTraffic } from "./features/traffic.js"
 import { mountOverviewUsage } from "./features/overview-usage.js"
-import { renderBrandStatus } from "./features/brand-status.js"
+import { healthBrandObservation, renderBrandStatus } from "./features/brand-status.js"
 
 export interface DashboardOptions {
   autoStart?: boolean
@@ -126,7 +126,7 @@ export function startDashboard(doc: Document = document, options: DashboardOptio
     }
     if (hostScoped && state.snapshot) replaceViewParams(doc, "host", { host: state.host || null })
     header.render(headerView())
-    if (sharedHealth) renderBrandStatus(doc, state.health?.network ?? null, state.stale)
+    if (sharedHealth) renderBrandStatus(doc, healthBrandObservation(state.health), state.stale)
     const selectedRange = range?.render(state.snapshot, rangeClock)
     // A compact response belongs to the exact requested window. Do not show
     // zero totals from its intentionally empty request list while switching.

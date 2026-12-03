@@ -108,7 +108,7 @@ Append `--config /private/supervisor.json` if you use a custom profile.
 
 | `deltarelay …` | Result |
 | --- | --- |
-| `status [COMPONENT]` | Connection, recovery, and component state; supply a component to inspect dependencies and available actions. |
+| `status [COMPONENT]` | System connection, recovery, and component state; supply a component to inspect dependencies and available actions. |
 | `settings` | Current automatic recovery and wake settings, including unavailable settings. |
 | `settings --auto-reconnect off` | Change one setting independently. Enabling `--auto-wake on` requires confirmation. |
 | `health` | Gateway, host and relay resources, storage, and provider observations, including OAuth expiry and Go allowances when configured. |
@@ -124,6 +124,13 @@ for structured output. Lifecycle commands report an operation ID on acceptance;
 `--wait` waits for an outcome with a bounded timeout. `stop` already waits for
 confirmation. Actions that require confirmation accept `--yes` for scripts.
 
+`status` reports **system connected** only when the authenticated relay check
+passed and every configured local backend is ready: the gateway, OpenCode, and
+the DeltaRelay plugin when `opencode_directory` is configured. A reachable relay
+with a stopped or unready local backend reports **system not connected** and
+names the component. The component rows still show their own verified state, so
+the relay is never described as a complete connection on its own.
+
 ### Local system API v1
 
 Clients send `X-DeltaRelay-System-Version: 1` over the existing private Unix
@@ -133,7 +140,7 @@ continues to require a same-origin control nonce for writes.
 
 | Method and socket route | Contract |
 | --- | --- |
-| `GET /status` | Supervisor v2 snapshot with `contract_version: 1`, connection state, dashboard startup mode, `action_availability`, `settings_availability`, and the last submitted operation. Rules return `available`, `reason`, and `confirmation_required`. |
+| `GET /status` | Supervisor v2 snapshot with `contract_version: 1`, combined `system_connected`, connection state, dashboard startup mode, `action_availability`, `settings_availability`, and the last submitted operation. Rules return `available`, `reason`, and `confirmation_required`. |
 | `GET /settings`, `POST /settings` | Read saved settings and their current availability. A write can set either or both boolean settings (`auto_reconnect`, `auto_wake`) atomically. `confirmed: true` is required to turn automatic wake on. |
 | `POST /action` | Submit `component`, `action`, and any required `confirmed: true`. An optional 32-hex `request_id` deduplicates retries while retained. `202` returns `operation_id` once accepted. |
 | `GET /setup`, `POST /setup` | Read first-run setup status or submit the existing validated, confirmed SSH setup fields. A versioned write returns `operation_id`. |
@@ -412,6 +419,15 @@ are invalid, the map reports the actual blocker instead of bypassing it.
   console. The ChatGPT access-token countdown remains. Controls poll the
   supervisor every second while this page is open; the supervisor continues at
   its own schedule when the page is closed.
+- **System connected** is shown only when authenticated relay forwarding is
+  verified and every configured local backend in the request path is ready:
+  gateway, OpenCode, and the DeltaRelay plugin when an OpenCode directory is
+  configured. A reachable relay with an unready local backend shows **System not
+  connected**, names the responsible component, and points to that row's
+  **Start** or **Recover** action; **Start system** does not override an explicit
+  per-component stop. The Overview history remains explicitly labeled relay
+  reachability so a relay-only outage record is not mistaken for complete system
+  readiness.
 - **Automatic recovery** is on initially. Probes run every five seconds with a
   two-second network timeout. A running-but-dead forward is rebuilt, not just an
   exited process. Recovery gives each rebuilt link a 30-second readiness window
@@ -429,8 +445,10 @@ are invalid, the map reports the actual blocker instead of bypassing it.
   manual repair. It starts the configured background services, including the
   gate, respects per-component desired state and
   `--no-frontend`/`--no-desktop`, resumes automatic recovery, and then repairs the
-  connection. Neither frontend is opened by **Start system**; use its component
-  Start action. It asks for confirmation because
+  connection. An OpenCode service left explicitly stopped by
+  `--no-frontend`/`--no-desktop` or a component Stop stays stopped and keeps the
+  system **not connected** until its own Start action runs. Neither frontend is
+  opened by **Start system**; use its component Start action. It asks for confirmation because
   starting/waking remote compute may incur charges. Enabling automatic wake is
   not implied. A gate start failure is shown on the gate card but does not turn
   the rest of `Start system` into a failure; scheduled repair and the card retry

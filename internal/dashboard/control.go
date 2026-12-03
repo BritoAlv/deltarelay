@@ -76,6 +76,7 @@ type SystemStatus struct {
 	Settings             SettingsValues                   `json:"settings"`
 	Recovery             SystemRecovery                   `json:"recovery"`
 	RelayState           string                           `json:"relay_state"`
+	SystemConnected      *bool                            `json:"system_connected,omitempty"`
 	InternetState        string                           `json:"internet_state"`
 	InternetCheckedAt    *string                          `json:"internet_checked_at"`
 	Remote               RemoteStatus                     `json:"remote"`

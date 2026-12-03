@@ -1085,6 +1085,51 @@ class SupervisorTest(unittest.TestCase):
                     'relation': 'requires', 'protocol': 'Usable route', 'state': readiness,
                 })
 
+    def test_system_connected_requires_a_ready_local_backend_not_just_the_relay(self):
+        for name in ('gateway', 'opencode'):
+            self.config['components'][name] = {'start_command': [sys.executable, '-c', 'pass'],
+                                               'stop_command': [sys.executable, '-c', 'pass']}
+        subject = self.supervisor()
+        for name in ('gateway', 'opencode'):
+            subject.state.observe(name, control.Observation('running', 'ready', ''))
+        subject.state.record_relay('connected')
+        status = subject.system_status()
+        self.assertTrue(status['system_connected'])
+        self.assertEqual(status['connection'], 'connected')
+        for name, lifecycle, readiness, connection in (
+                ('opencode', 'stopped', 'not_ready', 'not_ready'),
+                ('gateway', 'stopped', 'not_ready', 'not_ready')):
+            with self.subTest(component=name):
+                subject.state.observe(name, control.Observation(lifecycle, readiness, ''))
+                status = subject.system_status()
+                self.assertFalse(status['system_connected'])
+                self.assertEqual(status['connection'], connection)
+                subject.state.observe(name, control.Observation('running', 'ready', ''))
+        subject.state.record_relay('unreachable')
+        self.assertFalse(subject.system_status()['system_connected'])
+        self.assertNotEqual(subject.system_status()['connection'], 'connected')
+
+    def test_topology_reports_ssh_reachability_without_assuming_power_state(self):
+        subject = self.supervisor()
+        subject.state.set_metadata({'id': 'ssh', 'label': 'SSH remote host', 'capabilities': ['relay.ensure']})
+        subject.state.set_host_state('unknown')
+        for relay_state, readiness in (('unknown', 'unknown'), ('connected', 'ready'),
+                                       ('unreachable', 'unknown'), ('identity_mismatch', 'unknown')):
+            with self.subTest(relay_state=relay_state):
+                subject.state.record_relay(relay_state)
+                status = subject.system_status()
+                remote = next(node for node in status['topology']['nodes'] if node['id'] == 'remote')
+                self.assertEqual(status['remote']['host_state'], 'unknown')
+                self.assertEqual(remote['lifecycle'], 'unknown')
+                self.assertEqual(remote['readiness'], readiness)
+                self.assertEqual(remote['actions'], [])
+                if readiness == 'ready':
+                    self.assertIsNotNone(remote['checked_at'])
+                    self.assertEqual(remote['checked_at'], status['recovery']['last_connected_at'])
+                    self.assertIn('Reachable through the SSH tunnel', remote['detail'])
+                else:
+                    self.assertIsNone(remote['checked_at'])
+
     def test_topology_diagnostics_do_not_infer_readiness_from_running_services(self):
         subject = self.supervisor()
         for name in ('dashboard', 'gateway', 'opencode'):
@@ -1276,8 +1321,8 @@ class StateOwnershipTest(unittest.TestCase):
                     snapshot = state.snapshot()
                     recovery = snapshot['recovery']
                     self.assertEqual(set(snapshot), {'version', 'managed', 'collected_at', 'settings', 'recovery',
-                                                     'relay_state', 'internet_state', 'internet_checked_at',
-                                                     'remote', 'components', 'topology'})
+                                                     'relay_state', 'system_connected', 'internet_state',
+                                                     'internet_checked_at', 'remote', 'components', 'topology'})
                     if not recovery['busy']:
                         self.assertIn(recovery['phase'], ('starting', 'monitoring'))
                     self.assertGreaterEqual(recovery['attempts'], attempts)

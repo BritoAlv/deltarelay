@@ -88,7 +88,8 @@ func decodeSystemSettings(data []byte) (SystemSettings, bool) {
 
 func validSystemContract(state SystemStatus) bool {
 	if state.ContractVersion != 1 || state.DashboardEnabled == nil || state.Topology == nil ||
-		!oneOf(state.Connection, "connected", "remote_stopped", "no_internet", "vps_unreachable", "unknown") ||
+		!oneOf(state.Connection, "connected", "not_ready", "remote_stopped", "no_internet", "vps_unreachable", "unknown") ||
+		state.SystemConnected != nil && *state.SystemConnected != (state.Connection == "connected") ||
 		!validSettingsRules(state.SettingsAvailability) || len(state.ActionAvailability) > len(topologyIDs)+1 ||
 		state.LastOperation != nil && !validSystemOperation(state.LastOperation) {
 		return false

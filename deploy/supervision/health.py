@@ -108,6 +108,8 @@ class SystemHealth:
         near_capacity = False
         if gateway['state'] != 'ready':
             summary = gateway['state']
+        elif connection == 'not_ready':
+            summary = 'not_ready'
         elif not diagnostics['relay']['reachable']:
             summary = connection if connection in ('remote_stopped', 'no_internet') else 'unreachable'
         else:
@@ -120,7 +122,8 @@ class SystemHealth:
         network = {key: status[key] for key in ('collected_at', 'internet_state', 'internet_checked_at',
                                                 'relay_state', 'remote', 'recovery', 'settings')}
         return {
-            'contract_version': SYSTEM_VERSION, 'collected_at': stamp(), 'connection': connection, 'network': network,
+            'contract_version': SYSTEM_VERSION, 'collected_at': stamp(), 'connection': connection,
+            'system_connected': status.get('system_connected'), 'network': network,
             'summary': summary, 'storage_near_capacity': near_capacity,
             'diagnostics': dict(gateway, snapshot=diagnostics), 'auth': auth_value,
             'go_usage': dict(usage, allowance=allowance, accounts=accounts),

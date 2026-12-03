@@ -38,6 +38,7 @@ test("brand and favicon update together on every dashboard page", async () => {
         assert.equal(brand.dataset.status, expected)
         assert.equal(compactBrand.dataset.status, expected)
         assert.match(brand.getAttribute("aria-label")!, new RegExp(expected === "unknown" ? "Status unavailable" : expected, "i"))
+        if (expected === "connected") assert.match(brand.getAttribute("aria-label")!, /System connected/)
         assert.equal(favicon.getAttribute("href"), expected === "unknown" ? "/favicon.svg" : `/_astro/favicon-${expected}.svg`)
       }
     } finally {
@@ -2282,7 +2283,7 @@ test("system health reads the shared contract and keeps provider metadata availa
   const status = systemStatus()
   const { gateway, relay, providers, collected_at } = snapshot
   const health = {
-    contract_version: 1, collected_at, connection: "connected", network: status, summary: "ok", storage_near_capacity: false,
+    contract_version: 1, collected_at, connection: "connected", system_connected: true, network: status, summary: "ok", storage_near_capacity: false,
     diagnostics: { state: "ready", error: "", checked_at: collected_at, snapshot: {
       version: 1, collected_at, gateway, relay, providers, history: { host: snapshot.history.host, persistent: true, persistence_error: false },
     } },
@@ -2295,7 +2296,7 @@ test("system health reads the shared contract and keeps provider metadata availa
   const dashboard = startDashboard(page.document, { autoStart: false, systemHealth: true })
   await dashboard.refresh()
   const doc = page.document
-  assert.match(doc.querySelector("#system-summary")?.textContent ?? "", /Relay checks passed/)
+  assert.match(doc.querySelector("#system-summary")?.textContent ?? "", /All system checks passed/)
   assert.match(doc.querySelector("#system-cards")?.textContent ?? "", /Hostalpha/)
   assert.equal(doc.querySelector("#session-rows"), null)
   assert.equal(doc.querySelector("#stat-sessions"), null)
@@ -2867,7 +2868,7 @@ test("controls show the component table separately from the read-only map and po
   const doc = page.document
   assert.equal(doc.querySelector<HTMLButtonElement>("#start-system")?.disabled, false)
   assert.equal(doc.querySelector<HTMLButtonElement>("#auto-reconnect")?.disabled, false)
-  assert.equal(doc.querySelector("#control-connection")?.textContent, "Relay connected")
+  assert.equal(doc.querySelector("#control-connection")?.textContent, "System connected")
   assert.equal(doc.querySelector("#connection-label")?.textContent, "Live")
   assert.equal(doc.querySelector("#stat-sessions"), null)
   assert.equal(doc.querySelectorAll("[data-node-id]").length, 17)
@@ -3139,7 +3140,7 @@ test("Wake follows the entire connection operation with recovery settings off an
 
   status = { ...status, relay_state: "connected", recovery: { ...status.recovery, busy: false, phase: "monitoring", last_connected_at: new Date(now).toISOString() } }
   await system.refresh()
-  assert.equal(page.document.querySelector("#control-connection")?.textContent, "Relay connected")
+  assert.equal(page.document.querySelector("#control-connection")?.textContent, "System connected")
   assert.equal(page.document.querySelector<HTMLInputElement>("#auto-reconnect")?.checked, false)
   assert.equal(page.document.querySelector<HTMLInputElement>("#auto-wake")?.checked, false)
   assert.equal(actions.length, 1, "polling progress must not submit recovery again or change settings")
@@ -3443,7 +3444,7 @@ test("first-run setup requires confirmation, sends a single protected install, a
   systemState = systemStatus()
   await system.refresh()
   assert.equal(root.hidden, true)
-  assert.equal(page.document.querySelector("#control-connection")?.textContent, "Relay connected")
+  assert.equal(page.document.querySelector("#control-connection")?.textContent, "System connected")
   system.destroy()
   await page.close()
 })
@@ -3451,15 +3452,26 @@ test("first-run setup requires confirmation, sends a single protected install, a
 test("SSH dashboard uses configured host capabilities without assuming cloud power management", async () => {
   const page = openPage("controls")
   const status = systemStatus({ remote: { id: "ssh", label: "SSH remote host", host_state: "unknown", capabilities: ["relay.ensure", "relay.restart"] } })
+  const remote = status.topology!.nodes.find((node) => node.id === "remote")!
+  const opencode = status.topology!.nodes.find((node) => node.id === "opencode")!
+  Object.assign(remote, { readiness: "ready", checked_at: status.collected_at })
+  Object.assign(opencode, { managed: true, desired: "stopped", readiness: "not_ready", checked_at: status.collected_at, actions: ["start"] })
+  status.system_connected = false
   page.setFetch((url) => json(url === "/api/system" ? status : setupStatus()))
   const system = startSystemStatus(page.document, { autoStart: false })
   await system.refresh()
   const doc = page.document
-  assert.equal(doc.querySelector("#control-connection")?.textContent, "Relay connected")
+  const remoteRow = doc.querySelector('[data-component-id="remote"]')!
+  assert.equal(doc.querySelector("#control-connection")?.textContent, "System not connected")
+  assert.match(doc.querySelector("#control-connection")?.className ?? "", /warning/)
+  assert.match(doc.querySelector("#recovery-status")?.textContent ?? "", /Relay reachable\. OpenCode paused\. Use Start in the component row/)
+  assert.equal(remoteRow.querySelector("[data-component-status]")?.textContent, "Reachable")
+  assert.equal(remoteRow.querySelector("[data-component-lifecycle]")?.textContent, "Unknown")
   assert.equal(doc.querySelector("#stop-remote"), null)
   assert.equal(doc.querySelector<HTMLElement>("#auto-wake-setting")?.hidden, true)
   doc.querySelector<HTMLButtonElement>('[data-component-detail="remote"]')!.click()
   assert.equal(doc.querySelector("#node-inspector-title")?.textContent, "SSH remote host")
+  assert.match(doc.querySelector("#node-inspector-status")?.textContent ?? "", /Power state: unknown/)
   assert.equal(doc.querySelector("[data-component-action=\"wake\"]"), null)
   assert.equal(doc.querySelector("[data-component-id=\"remote\"] [data-component-action=\"stop\"]"), null)
   assert.doesNotMatch(doc.querySelector("#shutdown-detail")?.textContent ?? "", /billing/)
@@ -3473,6 +3485,11 @@ test("SSH dashboard uses configured host capabilities without assuming cloud pow
   doc.querySelector<HTMLButtonElement>("#start-system")!.click()
   assert.equal(confirmations, 1)
   assert.equal(page.fetchCalls.some((call) => call.init.method === "POST"), false)
+  status.relay_state = "unreachable"
+  Object.assign(remote, { readiness: "unknown", checked_at: null })
+  await system.refresh()
+  assert.equal(doc.querySelector("#control-connection")?.textContent, "Connection unavailable")
+  assert.equal(remoteRow.querySelector("[data-component-status]")?.textContent, "Not verified")
   system.destroy()
   await page.close()
 })

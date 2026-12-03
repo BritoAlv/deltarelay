@@ -121,7 +121,7 @@ export function nodePresentation(node: TopologyNode, stale: boolean): { label: s
   if (stale) return { label: "Stale", tone: "neutral" }
   if (node.activity !== "idle") return { label: `${node.activity.replaceAll("_", " ")}…`, tone: "working" }
   if (node.desired === "stopped") return { label: node.lifecycle === "stopped" ? "Stopped intentionally" : "Recovery paused", tone: "neutral" }
-  if (node.readiness === "ready") return { label: "Ready", tone: "good" }
+  if (node.readiness === "ready") return { label: node.id === "remote" && node.lifecycle === "unknown" ? "Reachable" : "Ready", tone: "good" }
   if (node.readiness === "blocked") return { label: "Needs attention", tone: "bad" }
   if (node.readiness === "not_ready") return { label: node.lifecycle === "stopped" ? "Stopped" : "Not ready", tone: "warning" }
   if (node.lifecycle === "running" || node.lifecycle === "started") return { label: "Running · unverified", tone: "neutral" }

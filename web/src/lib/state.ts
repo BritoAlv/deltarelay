@@ -4,8 +4,10 @@ import type { AuthStatus, ConnectionState, GoAccountUsage, GoAllowance } from ".
 import type { OpenCodeSessions, Snapshot } from "./types.js"
 
 export interface SystemObservation {
-  /** Authenticated relay state derived from the independent supervisor. */
+  /** Combined connection state: authenticated relay plus local service readiness. */
   connection: ConnectionState
+  /** Supervisor's combined check; absent from older supervisors. */
+  systemConnected: boolean | null
   /** Supervisor observation time, if the last poll succeeded. */
   collectedAt: string | null
   /** Browser receipt time for the last supervisor poll. */

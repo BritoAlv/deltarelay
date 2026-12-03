@@ -80,16 +80,19 @@ infer a working connection merely because two processes are running.
   and recorded as completed when the full response was delivered. Requests
   recorded before final-state reconciliation are kept in a separate **legacy**
   bucket because their outcome is unknown.
-- A **System states** area on Overview shows observed time in connected,
-  recovering, unreachable, host stopped (system down), no internet, intentionally
-  stopped, off (the tool was not running), and unknown states for the selected
-  time range. The local supervisor records transitions and periodic heartbeats
-  even while no browser is open. **State lanes** show exact state periods;
-  **Composition** shows the same period as a ring and sorted totals. Both use the
-  selected Overview range, and the area shows the current state plus coverage.
-  A gap with no supervisor heartbeat is labeled **Off** instead of pretending the
-  previous state continued. Time before the history began is left unobserved, not
-  invented.
+- A **Relay connection history** area on Overview shows observed time in
+  connected, recovering, unreachable, host stopped (system down), no internet,
+  intentionally stopped, off (the tool was not running), and unknown states for
+  the selected time range. The local supervisor records transitions and periodic
+  heartbeats even while no browser is open. **Relay connection history** shows
+  exact relay-reachability periods; **Relay connection composition** shows the
+  same period as a ring and sorted totals. Both use the selected Overview range,
+  and the area shows the current state plus coverage. A gap with no supervisor
+  heartbeat is labeled **Off** instead of pretending the previous state
+  continued. Time before the history began is left unobserved, not invented.
+  This history tracks the authenticated relay path, not whether the local
+  OpenCode backend is ready; the combined **System connected** indicator is the
+  current-state summary for complete system readiness.
 - A **Host** selector in the page header filters the overview totals, traffic
   chart, session table, and measurement browser by the remote host that carried
   the requests. “All hosts” merges retained session rows with the same OpenCode
@@ -97,7 +100,7 @@ infer a working connection merely because two processes are running.
   The selection is deep-linkable with `?host=<profile>`.
 - One **Time range** control above the Overview cards scopes upload reduction,
   bandwidth saved, tracked sessions, model requests, upload traffic, cache
-  reuse, state lanes, and the composition ring together. It defaults to **Last
+  reuse, relay connection history, and its composition ring together. It defaults to **Last
   30 days**, with 24-hour, 7-day, and
   90-day presets, any custom number of **seconds, minutes, hours, or days**, or
   an absolute date range. Relative windows use exact boundaries against the
@@ -338,6 +341,13 @@ gateway. Never put tokens in URLs or browser-side environment variables. Token
 files must be private (`chmod 600`). Run from the repository root or pass an
 absolute `--assets` directory. `--listen 127.0.0.1:8791` changes the dashboard
 port, independently of the gateway.
+
+**System connected** requires both a verified authenticated relay and every
+configured local backend in the request path: the local gateway, OpenCode, and
+the DeltaRelay plugin when an OpenCode directory is configured. A reachable
+relay with a stopped or unready local backend is shown as **System not
+connected** with the responsible component, never as a fully connected system.
+Relay-only history remains labeled as relay reachability.
 
 On **System health → Remote host connection**, **Host CPU** is the share of time
 the remote Linux machine's vCPUs spent executing work during the displayed

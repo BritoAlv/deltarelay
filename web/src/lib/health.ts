@@ -7,12 +7,13 @@ const summaryLabels = {
   sampling: "Loading diagnostics…",
   unavailable: "Gateway diagnostics unavailable",
   stale: "Stale · last observed states below",
+  not_ready: "System not connected",
   remote_stopped: "Remote host stopped",
   no_internet: "No internet",
   unreachable: "Remote host needs attention",
   forwarding_disabled: "Forwarding is disabled",
   attention: "Attention needed",
-  ok: "Relay checks passed",
+  ok: "All system checks passed",
 }
 
 interface Observation {
@@ -25,6 +26,8 @@ export interface SystemHealth {
   contract_version: 1
   collected_at: string
   connection: ConnectionState
+  /** Absent from older supervisors; the combined relay and local-readiness check. */
+  system_connected?: boolean
   network: Pick<SystemStatus, "collected_at" | "internet_state" | "internet_checked_at" | "relay_state" | "remote" | "recovery" | "settings"> | null
   summary: keyof typeof summaryLabels
   storage_near_capacity: boolean
@@ -49,6 +52,7 @@ function isNetwork(value: unknown): boolean {
 
 export function isSystemHealth(value: unknown): value is SystemHealth {
   if (!object(value) || value.contract_version !== 1 || !timestamp(value.collected_at) || !isConnectionState(value.connection)
+    || value.system_connected !== undefined && typeof value.system_connected !== "boolean"
     || !isNetwork(value.network) || typeof value.summary !== "string" || !Object.hasOwn(summaryLabels, value.summary)
     || typeof value.storage_near_capacity !== "boolean" || !isAuthStatus(value.auth)) return false
   const { diagnostics, go_usage: usage } = value

@@ -104,6 +104,25 @@ def gate_backend(state, by_id):
     return gate_local(state, by_id)
 
 
+def system_connected(state, by_id):
+    """Require every configured local contract plus verified relay forwarding.
+
+    A running relay alone is not a usable system when the shared OpenCode
+    service it forwards model requests to is stopped or unready.
+    """
+    if state.intent['system'] != 'running' or state.relay_state != 'connected':
+        return False
+    gateway = by_id['gateway']
+    if gateway['managed'] and (gateway['lifecycle'] not in ('running', 'started') or gateway['readiness'] != 'ready'):
+        return False
+    opencode = by_id['opencode']
+    if opencode['managed'] and (opencode['lifecycle'] not in ('running', 'started') or opencode['readiness'] != 'ready'):
+        return False
+    if state.opencode_directory and by_id['plugin']['readiness'] != 'ready':
+        return False
+    return True
+
+
 def snapshot(state):
     nodes = []
     capabilities = state.metadata.get('capabilities', ())
@@ -149,6 +168,16 @@ def snapshot(state):
             actions = [action for action, capability in (('wake', 'host.wake'), ('stop', 'host.stop')) if capability in capabilities and (capability != 'host.wake' or lifecycle != 'running')]
             desired = state.intent['remote'] if state.intent['system'] == 'running' else 'stopped'
             detail = 'Power state is not proof of SSH, tunnel, or relay readiness.'
+            if state.metadata.get('id') == 'ssh' and lifecycle == 'unknown':
+                # The bundled SSH tunnel forwards to remote loopback. A verified
+                # relay confirms that path without a separate SSH login or power check.
+                if state.relay_state == 'connected':
+                    readiness = 'ready'
+                    checked = state.recovery['last_connected_at']
+                    detail = 'Reachable through the SSH tunnel. The authenticated relay check passed. SSH does not report power state.'
+                else:
+                    checked = None
+                    detail = 'SSH reachability is unverified. Check the tunnel and relay status. SSH does not report power state.'
         elif name == 'network':
             lifecycle = 'unknown'
             readiness = {'connected': 'ready', 'unreachable': 'not_ready'}.get(state.internet_state, 'unknown')

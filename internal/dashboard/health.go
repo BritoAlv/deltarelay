@@ -56,6 +56,7 @@ type SystemHealth struct {
 	ContractVersion     int                   `json:"contract_version"`
 	CollectedAt         string                `json:"collected_at"`
 	Connection          string                `json:"connection"`
+	SystemConnected     *bool                 `json:"system_connected,omitempty"`
 	Network             *HealthNetwork        `json:"network"`
 	Summary             string                `json:"summary"`
 	StorageNearCapacity bool                  `json:"storage_near_capacity"`
@@ -98,15 +99,20 @@ func writeHealth(w http.ResponseWriter, r *http.Request, result SystemHealth) {
 }
 
 func validHealth(result SystemHealth) bool {
-	return result.ContractVersion == 1 && statusTimestamp(result.CollectedAt) && result.Network != nil &&
+	if !(result.ContractVersion == 1 && statusTimestamp(result.CollectedAt) && result.Network != nil &&
 		statusTimestamp(result.Network.CollectedAt) && validRemote(result.Network.Remote) &&
-		oneOf(result.Connection, "connected", "remote_stopped", "no_internet", "vps_unreachable", "unknown") &&
-		oneOf(result.Summary, "sampling", "unavailable", "stale", "remote_stopped", "no_internet", "unreachable", "forwarding_disabled", "attention", "ok") &&
+		oneOf(result.Connection, "connected", "not_ready", "remote_stopped", "no_internet", "vps_unreachable", "unknown") &&
+		(result.SystemConnected == nil || (result.Connection == "connected" || result.Connection == "not_ready") &&
+			*result.SystemConnected == (result.Connection == "connected")) &&
+		oneOf(result.Summary, "sampling", "unavailable", "stale", "not_ready", "remote_stopped", "no_internet", "unreachable", "forwarding_disabled", "attention", "ok") &&
 		oneOf(result.Diagnostics.State, "sampling", "unavailable", "stale", "ready") &&
 		nullableStatusTimestamp(result.Diagnostics.CheckedAt) && safeCode.MatchString(result.Diagnostics.Error) &&
 		(result.Diagnostics.Snapshot != nil) == oneOf(result.Diagnostics.State, "stale", "ready") &&
 		result.Auth.State != "" && safeCode.MatchString(result.Auth.State) &&
-		oneOf(result.GoUsage.State, "sampling", "unavailable", "stale", "ready", "not_configured") && result.GoUsage.Accounts != nil
+		oneOf(result.GoUsage.State, "sampling", "unavailable", "stale", "ready", "not_configured") && result.GoUsage.Accounts != nil) {
+		return false
+	}
+	return true
 }
 
 func (h *Handler) standaloneHealth(ctx context.Context) SystemHealth {
@@ -160,6 +166,8 @@ func (h *Handler) standaloneHealth(ctx context.Context) SystemHealth {
 		(relay.MaxCacheBytes > 0 && float64(relay.CacheBytes)/float64(relay.MaxCacheBytes) >= .85 ||
 			relay.MaxResponseStorageBytes > 0 && float64(relay.ResponseStorageBytes)/float64(relay.MaxResponseStorageBytes) >= .85)
 	switch {
+	case result.Connection == "not_ready":
+		result.Summary = "not_ready"
 	case !view.Relay.Reachable && oneOf(result.Connection, "remote_stopped", "no_internet"):
 		result.Summary = result.Connection
 	case !view.Relay.Reachable:

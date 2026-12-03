@@ -24,6 +24,22 @@ test("brand status reflects verified connection, recovery, shutdown, and unavail
   assert.equal(brandStatus({ ...status, remote: { ...status.remote, host_state: "running" } }, false), "disconnected")
 })
 
+test("a connected relay is not reported as a connected system when a local dependency is unready", () => {
+  const connected = { ...status, relay_state: "connected" as const }
+  assert.equal(connectionState(connected), "connected")
+  assert.equal(connectionState({ ...connected, system_connected: false }), "not_ready")
+  assert.equal(connectionState({ ...connected, system_connected: true }), "connected")
+  assert.equal(connectionState({ ...status, system_connected: true }), "connected")
+  assert.match(recoveryStatus({ ...connected, system_connected: false, topology: {
+    version: 1, nodes: [], edges: [], intent: { system: "running", remote: "running" }, network: { generation: 0, changed_at: null },
+    shutdown_blockers: [], run: null,
+  } }), /Relay reachable\. A local dependency is not ready\. See System controls for details/)
+  const reachableHost = { ...connected, remote: { ...connected.remote, host_state: "running" as const } }
+  assert.equal(brandStatus({ ...reachableHost, system_connected: false }, false), "disconnected")
+  assert.equal(brandStatus({ ...connected, system_connected: true }, false), "connected")
+  assert.equal(brandStatus({ ...status, system_connected: true }, false), "connected")
+})
+
 test("countdown is absolute, clamps expired tokens, and handles long lifetimes", () => {
   const now = Date.parse("2026-10-28T12:00:00Z")
   assert.equal(countdown("2026-10-28T13:01:00Z", now), "1h 1m")

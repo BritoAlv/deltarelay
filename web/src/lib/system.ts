@@ -1,5 +1,5 @@
 import { counters, nullableTimestamp, object, optionalString, optionalTimestamp, timestamp } from "./validation.js"
-import { isTopology, type TopologyStatus } from "./topology.js"
+import { isTopology, observationStale, type TopologyStatus } from "./topology.js"
 
 export interface AuthStatus {
   state: string
@@ -40,6 +40,8 @@ export interface SystemStatus {
   settings: { auto_reconnect: boolean; auto_wake: boolean }
   recovery: { busy: boolean; phase: string; attempts: number; last_error: string; last_connected_at: string | null; next_retry_at: string | null }
   relay_state: string
+  /** Absent from older supervisors; prefer this combined check when present. */
+  system_connected?: boolean
   internet_state: string
   internet_checked_at: string | null
   remote: {
@@ -120,7 +122,7 @@ function isSystemOperation(value: unknown): value is SystemOperation {
 }
 
 export function isConnectionState(value: unknown): value is ConnectionState {
-  return typeof value === "string" && ["connected", "remote_stopped", "no_internet", "vps_unreachable", "unknown"].includes(value)
+  return typeof value === "string" && ["connected", "not_ready", "remote_stopped", "no_internet", "vps_unreachable", "unknown"].includes(value)
 }
 
 export function isSystemStatus(v: unknown): v is SystemStatus {
@@ -131,6 +133,7 @@ export function isSystemStatus(v: unknown): v is SystemStatus {
   if (v.go_accounts !== undefined && (!Array.isArray(v.go_accounts) || !v.go_accounts.every(isGoAccountUsage))) return false
   if (!object(v.settings) || typeof v.settings.auto_reconnect !== "boolean" || typeof v.settings.auto_wake !== "boolean") return false
   if (v.topology !== undefined && !isTopology(v.topology)) return false
+  if (v.system_connected !== undefined && typeof v.system_connected !== "boolean") return false
   if (v.contract_version !== undefined && (v.contract_version !== 1 || !isConnectionState(v.connection)
     || typeof v.dashboard_enabled !== "boolean" || !object(v.settings_availability)
     || !isSystemRule(v.settings_availability.auto_reconnect) || !isSystemRule(v.settings_availability.auto_wake)
@@ -145,9 +148,11 @@ export function isSystemStatus(v: unknown): v is SystemStatus {
   return typeof v.relay_state === "string" && Array.isArray(v.components) && v.components.length <= 8 && v.components.every((c) => object(c) && typeof c.id === "string" && componentIDs.includes(c.id) && typeof c.label === "string" && typeof c.state === "string" && typeof c.can_start === "boolean" && typeof c.can_restart === "boolean")
 }
 
-export type ConnectionState = "connected" | "remote_stopped" | "no_internet" | "vps_unreachable" | "unknown"
+export type ConnectionState = "connected" | "not_ready" | "remote_stopped" | "no_internet" | "vps_unreachable" | "unknown"
 
 export function connectionState(system: SystemStatus): ConnectionState {
+  if (system.system_connected === true) return "connected"
+  if (system.system_connected === false && system.relay_state === "connected") return "not_ready"
   if (system.connection) return system.connection
   if (system.relay_state === "connected") return "connected"
   // A stopped host is a power state, not a transport failure, regardless of
@@ -186,12 +191,27 @@ export function recoveryStatus(system: SystemStatus): string {
     return `The remote host is stopped.${automation} ${supportsRemote(system, "host.wake") ? "Use Wake on the remote-host card to resume, then re-enable recovery settings as needed." : "Resume it through your hosting provider."}`
   }
   const paused = !system.settings.auto_reconnect ? " Automatic recovery is off. Use Start / recover system to recover the connection and resume automatic recovery." : ""
+  if (connection === "not_ready") {
+    const labels: Record<string, string> = { opencode: "OpenCode", gateway: "the local gateway", plugin: "the DeltaRelay plugin" }
+    const unready = system.topology?.nodes
+      .filter((node) => Object.hasOwn(labels, node.id) && node.managed && node.readiness !== "ready" && !observationStale(node, system.collected_at)) ?? []
+    const names = unready.map((node) => labels[node.id])
+    const subject = names.length ? names.join(", ") : "A local dependency"
+    if (unready.some((node) => node.desired === "stopped" && node.actions.includes("start"))) {
+      return `Relay reachable. ${subject} paused. Use Start in the component row to resume it.`
+    }
+    if (names.length) return `Relay reachable. ${subject} not ready. Use Recover in the component row to repair it.`
+    return `Relay reachable. ${subject} is not ready. See System controls for details.`
+  }
   if (connection === "no_internet") return controlError("no_internet") + paused
   const error = system.recovery.last_error
   if (error && error !== "unreachable") return controlError(error) + paused
   if (connection === "vps_unreachable") return "Internet works, but the remote relay did not respond. Check the tunnel, VPN split routes, relay process, or remote host." + paused
   if (error) return controlError(error) + paused
-  if (connection === "connected") return system.settings.auto_reconnect ? "Authenticated relay is reachable. VPN changes are monitored in the background." : "Authenticated relay is reachable. Automatic recovery is off; a dropped connection will not be repaired automatically."
+  if (connection === "connected") {
+    const automation = system.settings.auto_reconnect ? "" : " Automatic recovery is off; a dropped connection will not be repaired automatically."
+    return `Authenticated relay is reachable. OpenCode, the local gateway, and the plugin are ready.${automation}`
+  }
   return "Monitoring relay connectivity." + paused
 }
 

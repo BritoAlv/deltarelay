@@ -287,9 +287,10 @@ export function mountHealth(root: HTMLElement, shared = false): HealthFeature {
     const storagePercent = relay?.reachable ? Math.round(Math.min(1, Math.max(cacheRatio, responseRatio)) * 100) : 0
     const upstreams = data?.providers ?? []
     const providerIssue = upstreams.some((provider) => provider.last_status !== 499 && (provider.last_status >= 400 || provider.last_error)) || goLimited(go) || goAccounts.some(goAccountNeedsAttention)
-    const remoteStopped = !relay?.reachable && networkConnection === "remote_stopped"
-    const noInternet = !relay?.reachable && networkConnection === "no_internet"
-    const vpsUnreachable = !relay?.reachable && networkConnection === "vps_unreachable"
+    const notReady = current?.system_connected === false && networkConnection === "not_ready"
+    const remoteStopped = !notReady && !relay?.reachable && networkConnection === "remote_stopped"
+    const noInternet = !notReady && !relay?.reachable && networkConnection === "no_internet"
+    const vpsUnreachable = !notReady && !relay?.reachable && networkConnection === "vps_unreachable"
     const remoteHost = history?.host || current?.network?.remote.label || "Unknown"
     const settings = current?.network?.settings ?? state.system?.settings
     const stoppedMeta = settings?.auto_wake
@@ -297,10 +298,11 @@ export function mountHealth(root: HTMLElement, shared = false): HealthFeature {
       : settings?.auto_reconnect
         ? "AUTO RECONNECT ON · AUTO WAKE OFF"
         : "AUTOMATIC RECOVERY OFF"
-    const summary = stale ? "Stale · last observed states below" : current ? healthSummary(current) : remoteStopped ? "Remote host stopped" : noInternet ? "No internet" : !relay?.reachable ? "Remote host needs attention" : !health?.forwarding ? "Forwarding is disabled" : controlIssue || storageIssue ? "Attention needed" : "Relay checks passed"
+    const readyLabel = healthSummary({ ...current!, summary: "ok" })
+    const summary = stale ? "Stale · last observed states below" : current ? healthSummary(current) : remoteStopped ? "Remote host stopped" : noInternet ? "No internet" : !relay?.reachable ? "Remote host needs attention" : !health?.forwarding ? "Forwarding is disabled" : controlIssue || storageIssue ? "Attention needed" : readyLabel
     setText("system-summary", summary)
-    summaryElement.classList.toggle("good", !stale && summary === "Relay checks passed")
-    summaryElement.classList.toggle("warning", stale || summary !== "Relay checks passed")
+    summaryElement.classList.toggle("good", !stale && summary === readyLabel)
+    summaryElement.classList.toggle("warning", stale || summary !== readyLabel)
     const statePill = (label: string, status: string) => pill(stale ? "Stale" : label, stale ? "warning" : status)
 
     const names = upstreams.map((provider) => provider.name)
@@ -329,8 +331,8 @@ export function mountHealth(root: HTMLElement, shared = false): HealthFeature {
     const chooserScroll = oldChooser?.querySelector(".provider-account-options")?.scrollTop ?? 0
     cards.innerHTML = `
       <article class="system-card"><div class="system-card-top"><span class="system-icon">${icons[0]}</span>${statePill(!gateway ? current?.diagnostics.state === "sampling" ? "Loading…" : "Unavailable" : controlIssue ? "Attention" : "Online", !gateway ? "neutral" : controlIssue ? "warning" : "good")}</div><h3>Local gateway</h3>${gateway && data ? facts([["Request slots in use", `${gateway.active} of ${gateway.concurrency}`], ["Pending cancellations", gateway.pending_cancellations], ["Uptime", duration(Math.max(0, Date.parse(data.collected_at) - Date.parse(gateway.started_at)))]]) : "<p>Gateway readings are unavailable.</p>"}${gateway?.control_error ? '<p class="warning">Control error</p>' : ""}</article>
-      <article class="system-card"><div class="system-card-top"><span class="system-icon">${icons[1]}</span>${statePill(remoteStopped ? "Stopped" : noInternet ? "No internet" : relay?.reachable ? "Connected" : relay ? "Unreachable" : "Unknown", remoteStopped || !relay ? "neutral" : noInternet ? "warning" : relay.reachable ? "good" : "bad")}</div><h3>Remote host connection</h3>
-        ${relay?.reachable && health ? `<div class="remote-host-facts">${hostUsageDetails(health.host_usage, Boolean(stale))}${facts([
+      <article class="system-card"><div class="system-card-top"><span class="system-icon">${icons[1]}</span>${statePill(notReady ? "System not connected" : remoteStopped ? "Stopped" : noInternet ? "No internet" : relay?.reachable ? "Connected" : relay ? "Unreachable" : "Unknown", notReady ? "warning" : remoteStopped || !relay ? "neutral" : noInternet ? "warning" : relay.reachable ? "good" : "bad")}</div><h3>Remote host connection</h3>
+        ${notReady ? "<p>The relay is reachable, but the local OpenCode server or gateway is not ready.<br />See System controls for the unready component.</p>" : relay?.reachable && health ? `<div class="remote-host-facts">${hostUsageDetails(health.host_usage, Boolean(stale))}${facts([
           ["Host", remoteHost],
           ["Health check", `${relay.latency_ms} ms`],
           ["State ID", `${health.state_id.slice(0, 14)}…`],

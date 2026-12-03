@@ -66,9 +66,10 @@ export function startSystemStatus(doc: Document = document, options: SystemOptio
     : null
 
   function observation(): SystemObservation {
-    if (!system) return { connection: "unknown", collectedAt: null, receivedAt: receivedAt || null, stale: true, attempted, managed: false, auth: null, go: null }
+    if (!system) return { connection: "unknown", systemConnected: null, collectedAt: null, receivedAt: receivedAt || null, stale: true, attempted, managed: false, auth: null, go: null }
     return {
       connection: connectionState(system),
+      systemConnected: system.system_connected ?? null,
       collectedAt: system.collected_at,
       receivedAt: receivedAt || null,
       stale,

@@ -140,6 +140,8 @@ class SupervisorState:
             for name in COMPONENTS:
                 components.append({'id': name, 'label': LABELS[name], 'state': self.states[name],
                                    'can_start': self._can_start[name], 'can_restart': self._can_restart[name]})
+            topology = self.topology_snapshot()
+            from .topology import system_connected
             return {
                 'version': 2,
                 'managed': True,
@@ -147,11 +149,12 @@ class SupervisorState:
                 'settings': dict(self.settings),
                 'recovery': dict(self.recovery),
                 'relay_state': self.relay_state,
+                'system_connected': system_connected(self, {node['id']: node for node in topology['nodes']}),
                 'internet_state': self.internet_state,
                 'internet_checked_at': self.internet_checked_at,
                 'remote': {**self.metadata, 'host_state': self.host_state},
                 'components': components,
-                'topology': self.topology_snapshot(),
+                'topology': topology,
             }
 
     def topology_snapshot(self):

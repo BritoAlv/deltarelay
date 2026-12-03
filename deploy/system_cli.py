@@ -140,7 +140,8 @@ def print_status(result, console, target=None):
     if target is not None and target not in nodes:
         raise ProviderError('unknown_component')
     recovery = result['recovery']
-    console.write(f"System: {words(topology['intent']['system'])} · {words(result['connection'])} · {words(recovery['phase'])}")
+    connection = {'connected': 'system connected', 'not_ready': 'system not connected'}.get(result['connection'], words(result['connection']))
+    console.write(f"System: {words(topology['intent']['system'])} · {connection} · {words(recovery['phase'])}")
     if recovery['last_error']:
         console.write(f"Last recovery issue: {error_message(recovery['last_error'])}")
     console.write(f"Recovery attempts: {recovery['attempts']} · Last connected: {recovery['last_connected_at'] or 'never'}"
@@ -152,7 +153,12 @@ def print_status(result, console, target=None):
         identifier = node['id']
         allowed = ', '.join(action for action, rule in actions.get(identifier, {}).items() if rule['available'])
         suffix = f' · actions: {allowed}' if allowed else ''
-        console.write(f"  {identifier:<15} {words(node['lifecycle'])} · {words(node['readiness'])}{suffix}")
+        lifecycle, readiness = words(node['lifecycle']), words(node['readiness'])
+        if identifier == 'remote':
+            if lifecycle == 'unknown' and readiness == 'ready':
+                readiness = 'reachable'
+            lifecycle = f'power {lifecycle}'
+        console.write(f"  {identifier:<15} {lifecycle} · {readiness}{suffix}")
         if target:
             console.write(f"  {text(node['label'])} · Desired: {words(node['desired'])} · Checked: {node['checked_at'] or 'unavailable'}")
             console.write(f"  {text(node['detail'])}")
