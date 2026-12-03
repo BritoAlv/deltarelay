@@ -164,23 +164,21 @@ class SetupTest(unittest.TestCase):
         self.assertFalse(Path(self.config['relay_state_file']).exists())
         self.assertNotIn('remote', private_json(self.path))
 
-    def test_ssh_setup_needs_no_github_cli_credentials_or_codespace_configuration(self):
+    def test_setup_uses_configured_ssh_port_without_provider_credentials(self):
         self.subject = self.supervisor()
         calls = []
         def which(binary):
             return {'ssh': '/usr/bin/ssh', 'go': '/usr/bin/go'}.get(binary)
         with patch.dict(os.environ, {'PATH': '/usr/bin'}, clear=True), \
                 patch.object(onboarding.shutil, 'which', side_effect=which), \
-                patch.object(onboarding, 'CodespacesProvider', side_effect=AssertionError('SSH must not use Codespaces')), \
                 patch.object(onboarding, 'run_command', side_effect=self.fake_runner(calls)):
-            remote = self.subject.setup.install(onboarding.validate_request(REQUEST))
+            remote = self.subject.setup.install(onboarding.validate_request({**REQUEST, 'ssh_port': 2222}))
         self.assertEqual([command[0] for command, _ in calls], ['/usr/bin/ssh', '/usr/bin/go', '/usr/bin/ssh'])
         self.assertNotIn('pass_env', remote)
         self.assertTrue(remote['command'][-1].endswith('/ssh.py'))
         provider = private_json(Path(remote['config_file']))
         self.assertEqual(provider['host'], REQUEST['target'])
-        self.assertNotIn('name', provider)
-        self.assertNotIn('github_cli', provider)
+        self.assertEqual(provider['ssh_options'], ['-p', '2222'])
         self.assertEqual(private_json(self.path)['remote'], remote)
 
     def test_preflight_failures_allow_correction_but_uncertain_transfer_locks_destination(self):
@@ -201,22 +199,19 @@ class SetupTest(unittest.TestCase):
         self.assertEqual(self.subject.setup.pending.read_bytes(), pending)
         self.assertEqual(Path(self.config['relay_token_file']).read_bytes(), token)
 
-    def test_codespace_setup_wake_is_explicit_and_saves_normal_provider_configuration(self):
+    def test_setup_with_a_retired_adapter_keeps_the_original_reservation(self):
         self.subject = self.supervisor()
-        calls = []
-        request = onboarding.validate_request({**REQUEST, 'provider': 'codespaces', 'target': 'existing-codespace'})
-        with patch.object(onboarding, 'run_command', side_effect=self.fake_runner(calls)), \
-                patch.object(onboarding.shutil, 'which', return_value='/usr/bin/go'), \
-                patch.object(onboarding, 'CodespacesProvider') as factory, \
-                patch.dict(os.environ, {'GH_TOKEN': 'private-fixture-gh-token'}):
-            factory.return_value.cli = '/usr/bin/gh'
-            remote = self.subject.setup.install(request)
-        factory.return_value.call.assert_called_once_with('host.wake')
-        self.assertEqual(calls[0][0][:5], ['/usr/bin/gh', 'codespace', 'ssh', '-c', 'existing-codespace'])
-        self.assertIn('codespaces.py', remote['command'][-1])
-        self.assertIn('GH_TOKEN', remote['pass_env'])
-        self.assertNotIn('private-fixture-gh-token', json.dumps(remote))
-        self.assertEqual(private_json(Path(remote['config_file']))['remote_directory'], '/remote/private/relay')
+        saved = {key: value for key, value in REQUEST.items() if key != 'confirmed'}
+        saved['provider'] = 'previous_adapter'
+        pending = json.dumps({'request': saved, 'state_id': IDENTITY}).encode()
+        onboarding.create_file(self.subject.setup.pending, pending)
+        self.assertEqual(self.subject.setup_status(), {
+            'version': 1, 'available': False, 'required': True, 'busy': False,
+            'last_error': 'setup_provider_unsupported', 'target': None,
+        })
+        with self.assertRaisesRegex(ProviderError, '^setup_target_locked$'):
+            self.subject.submit_setup(REQUEST)
+        self.assertEqual(self.subject.setup.pending.read_bytes(), pending)
 
     def test_user_configuration_edits_during_setup_are_preserved(self):
         self.subject = self.supervisor()

@@ -97,7 +97,7 @@ class RemoteHost:
         except ControlError as error:
             s.state.set_host_state('unknown')
             # Unknown power state must not become permission for a command that
-            # might start compute (including gh port forwarding and SSH).
+            # might start compute, such as a provider-managed tunnel.
             if str(error) in RETRYABLE and not s.supports('host.wake'):
                 return 'unknown'
             raise

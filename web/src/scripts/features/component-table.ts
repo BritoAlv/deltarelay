@@ -1,6 +1,5 @@
 import { escapeHtml as escape } from "../../lib/html.js"
 import { supportsRemote, type SystemStatus } from "../../lib/system.js"
-import { iconMarkup, remoteHostIcon } from "../../lib/icons.js"
 import { nodePresentation, observationStale, type ComponentAction, type NodeID } from "../../lib/topology.js"
 import { readSort, sortParams, type SortState } from "../../lib/url-state.js"
 import { readViewParams, replaceViewParams } from "../../lib/preferences.js"
@@ -260,11 +259,6 @@ export function mountComponentTable(root: HTMLElement, onAction: (id: NodeID, ac
       const remoteStopped = system?.topology?.intent.remote === "stopped"
       for (const row of rows) {
         const id = row.dataset.componentId as NodeID
-        if (id === "remote") {
-          const icon = row.querySelector<HTMLElement>(".component-icon")!
-          const name = remoteHostIcon(system?.remote)
-          if (icon.dataset.icon !== name) { icon.innerHTML = iconMarkup(name, 16); icon.dataset.icon = name }
-        }
         const node = system?.topology?.nodes.find((node) => node.id === id)
         const label = row.querySelector<HTMLElement>("[data-component-label]")!
         if (node) label.textContent = node.label

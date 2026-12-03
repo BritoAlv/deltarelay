@@ -3033,7 +3033,7 @@ test("Wake follows the entire connection operation with recovery settings off an
   let status = systemStatus({
     relay_state: "unreachable",
     settings: { auto_reconnect: false, auto_wake: false },
-    remote: { id: "codespaces", label: "GitHub Codespaces", host_state: "stopped", capabilities: ["host.wake", "host.stop"] },
+    remote: { id: "custom", label: "Example remote computer", host_state: "stopped", capabilities: ["host.wake", "host.stop"] },
   })
   const actions: RequestInit[] = []
   let release: (response: Response) => void = () => undefined
@@ -3220,7 +3220,7 @@ test("shutdown in progress disables conflicting actions and reports unconfirmed 
   const page = openPage("controls")
   let status = systemStatus({
     settings: { auto_reconnect: false, auto_wake: false },
-    remote: { id: "codespaces", label: "GitHub Codespaces", host_state: "stopping", capabilities: ["host.wake", "host.stop"] },
+    remote: { id: "custom", label: "Example remote computer", host_state: "stopping", capabilities: ["host.wake", "host.stop"] },
     recovery: { busy: true, phase: "stopping_remote_host", attempts: 0, last_error: "", last_connected_at: null, next_retry_at: null },
   })
   status.topology!.intent = { system: "stopped", remote: "stopped" }
@@ -3238,7 +3238,7 @@ test("shutdown in progress disables conflicting actions and reports unconfirmed 
     recovery: { ...status.recovery, busy: false, phase: "system_stopped" },
   }
   await app.refresh()
-  assert.match(doc.querySelector("#recovery-status")?.textContent ?? "", /Remote shutdown confirmed by GitHub Codespaces.*Storage charges may continue/)
+  assert.match(doc.querySelector("#recovery-status")?.textContent ?? "", /Remote shutdown confirmed by Example remote computer.*Storage charges may continue/)
   assert.equal(doc.querySelector<HTMLButtonElement>("#start-system")!.disabled, false)
   assert.equal(doc.querySelector<HTMLInputElement>("#auto-reconnect")!.disabled, true)
   app.destroy()
@@ -3250,7 +3250,7 @@ test("a remote-only stop leaves Start system available and settings paused until
   const status = systemStatus({
     relay_state: "unreachable",
     settings: { auto_reconnect: false, auto_wake: false },
-    remote: { id: "codespaces", label: "GitHub Codespaces", host_state: "stopped", capabilities: ["host.wake", "host.stop"] },
+    remote: { id: "custom", label: "Example remote computer", host_state: "stopped", capabilities: ["host.wake", "host.stop"] },
   })
   status.topology!.intent = { system: "running", remote: "stopped" }
   page.setFetch(() => json(status))
@@ -3290,14 +3290,15 @@ test("first-run setup requires confirmation, sends a single protected install, a
   assert.equal(root.hidden, false)
   assert.equal(button.disabled, false)
   assert.equal(installs.length, 0, "loading first run must never install automatically")
-  assert.equal(page.document.querySelector<HTMLSelectElement>("#setup-provider")?.value, "ssh")
-  assert.match(page.document.querySelector("#setup-provider-requirements")?.textContent ?? "", /No GitHub account or CLI is required/)
+  assert.equal(form.querySelector("select"), null)
+  assert.match(root.textContent ?? "", /SSH requires key or agent authentication and a trusted host key/)
+  assert.equal(page.document.querySelector<HTMLInputElement>("#setup-ssh-port")?.disabled, false)
   page.setConfirm(() => false)
   page.fire(form, "submit")
   assert.equal(installs.length, 0)
   page.setConfirm((message) => {
     assert.match(message ?? "", /user@my-host/)
-    assert.doesNotMatch(message ?? "", /Codespace|GitHub|compute charges/)
+    assert.doesNotMatch(message ?? "", /compute charges/)
     return true
   })
   page.fire(form, "submit")
@@ -3320,42 +3321,6 @@ test("first-run setup requires confirmation, sends a single protected install, a
   await page.close()
 })
 
-test("setup requirements and billing warnings follow the selected provider", async () => {
-  const page = openPage("controls")
-  page.setFetch((url) => json(url === "/api/system" ? systemStatus() : setupStatus({ available: true, required: true })))
-  const system = startSystemStatus(page.document, { autoStart: false })
-  await system.refresh()
-  const doc = page.document
-  const provider = doc.querySelector<HTMLSelectElement>("#setup-provider")!
-  const form = doc.querySelector<HTMLFormElement>("#remote-setup-form")!
-  doc.querySelector<HTMLInputElement>("#setup-target")!.value = "existing-codespace"
-  provider.value = "codespaces"
-  page.fire(provider, "change")
-  assert.equal(doc.querySelector("#setup-target-label")?.textContent, "Existing Codespace name")
-  assert.equal(doc.querySelector<HTMLElement>("#setup-ssh-port-label")?.hidden, true)
-  assert.equal(doc.querySelector("#setup-remote-port-label")?.textContent, "Remote relay port")
-  assert.equal(doc.querySelector<HTMLElement>("#setup-port-detail")?.hidden, true)
-  assert.match(doc.querySelector("#setup-provider-requirements")?.textContent ?? "", /authenticated GitHub CLI.*billing/)
-  let confirmations = 0
-  page.setConfirm((message) => {
-    confirmations++
-    assert.match(message ?? "", /stopped Codespace.*compute charges/)
-    return false
-  })
-  page.fire(form, "submit")
-  assert.equal(confirmations, 1)
-  provider.value = "ssh"
-  page.fire(provider, "change")
-  assert.equal(doc.querySelector("#setup-target-label")?.textContent, "SSH alias or user@host")
-  assert.equal(doc.querySelector<HTMLElement>("#setup-ssh-port-label")?.hidden, false)
-  assert.equal(doc.querySelector("#setup-remote-port-label")?.textContent, "Preferred remote relay port")
-  assert.equal(doc.querySelector<HTMLElement>("#setup-port-detail")?.hidden, false)
-  assert.doesNotMatch(doc.querySelector("#setup-provider-requirements")?.textContent ?? "", /Codespaces|billing/)
-  assert.equal(page.fetchCalls.some((call) => call.init.method === "POST"), false)
-  system.destroy()
-  await page.close()
-})
-
 test("SSH dashboard uses configured host capabilities without assuming cloud power management", async () => {
   const page = openPage("controls")
   const status = systemStatus({ remote: { id: "ssh", label: "SSH remote host", host_state: "unknown", capabilities: ["relay.ensure", "relay.restart"] } })
@@ -3370,11 +3335,11 @@ test("SSH dashboard uses configured host capabilities without assuming cloud pow
   assert.equal(doc.querySelector("#node-inspector-title")?.textContent, "SSH remote host")
   assert.equal(doc.querySelector("[data-component-action=\"wake\"]"), null)
   assert.equal(doc.querySelector("[data-component-id=\"remote\"] [data-component-action=\"stop\"]"), null)
-  assert.doesNotMatch(doc.querySelector("#shutdown-detail")?.textContent ?? "", /VPS|billing|Codespace/)
+  assert.doesNotMatch(doc.querySelector("#shutdown-detail")?.textContent ?? "", /billing/)
   let confirmations = 0
   page.setConfirm((message) => {
     confirmations++
-    assert.doesNotMatch(message ?? "", /VPS|Codespace|billing|may be woken/)
+    assert.doesNotMatch(message ?? "", /billing|may be woken/)
     assert.match(message ?? "", /does not support waking/)
     return false
   })
@@ -3387,7 +3352,7 @@ test("SSH dashboard uses configured host capabilities without assuming cloud pow
 
 test("interrupted remote setup restores the locked destination and stale setup disables only installation", async () => {
   const page = openPage("controls")
-  const status = setupStatus({ available: true, required: true, last_error: "command_timeout", target: { provider: "codespaces", target: "existing-codespace", remote_directory: "~/private-relay", ssh_port: 22, remote_port: 18787 } })
+  const status = setupStatus({ available: true, required: true, last_error: "command_timeout", target: { provider: "ssh", target: "user@remote.example", remote_directory: "~/private-relay", ssh_port: 2222, remote_port: 18787 } })
   let setupFails = false
   page.setFetch((url) => {
     if (url === "/api/system") return json(systemStatus())
@@ -3397,9 +3362,10 @@ test("interrupted remote setup restores the locked destination and stale setup d
   const system = startSystemStatus(page.document, { autoStart: false })
   await system.refresh()
   const doc = page.document
-  assert.equal(doc.querySelector<HTMLInputElement>("#setup-target")?.value, "existing-codespace")
+  assert.equal(doc.querySelector<HTMLInputElement>("#setup-target")?.value, "user@remote.example")
   assert.equal(doc.querySelector<HTMLInputElement>("#setup-target")?.disabled, true)
-  assert.equal(doc.querySelector<HTMLElement>("#setup-ssh-port-label")?.hidden, true)
+  assert.equal(doc.querySelector<HTMLInputElement>("#setup-ssh-port")?.value, "2222")
+  assert.equal(doc.querySelector<HTMLInputElement>("#setup-ssh-port")?.disabled, true)
   assert.match(doc.querySelector("#setup-submit")?.textContent ?? "", /Resume/)
   assert.equal(doc.querySelector<HTMLButtonElement>("#setup-submit")?.disabled, false)
   setupFails = true

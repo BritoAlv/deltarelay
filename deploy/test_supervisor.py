@@ -605,9 +605,9 @@ class SupervisorTest(unittest.TestCase):
     def test_action_schema_confirmation_and_serialization(self):
         subject = self.supervisor()
         for value in ({'component': 'all', 'action': 'restart'}, {'component': 'tunnel', 'action': 'recover', 'request_id': 'bad'},
-                      {'component': 'all', 'action': 'wake'}, {'component': 'codespace', 'action': 'start'},
-                      {'component': 'codespace', 'action': 'stop', 'confirmed': True},
-                      {'component': 'codespace', 'action': 'wake', 'confirmed': True},
+                      {'component': 'all', 'action': 'wake'}, {'component': 'machine', 'action': 'start'},
+                      {'component': 'machine', 'action': 'stop', 'confirmed': True},
+                      {'component': 'machine', 'action': 'wake', 'confirmed': True},
                       {'component': 'vscode', 'action': 'start'}, {'component': 'vscode', 'action': 'stop', 'confirmed': True},
                       {'component': 'gateway', 'action': 'start', 'command': ['evil']}, []):
             with self.assertRaises(control.ControlError): subject.submit(value)
@@ -1181,7 +1181,7 @@ class SupervisorTest(unittest.TestCase):
         for url in ('http://evil.example', 'ftp://example.com/', 'https://user@example.com/', 'https://example.com/?query=1'):
             self.config['internet_check_url'] = url
             with self.assertRaises(control.ControlError): control.validate(self.config)
-        for url in ('https://api.github.com/', 'http://127.0.0.1:9/'):
+        for url in ('https://example.net/', 'http://127.0.0.1:9/'):
             self.config['internet_check_url'] = url
             control.validate(self.config)
 

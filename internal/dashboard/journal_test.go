@@ -11,7 +11,7 @@ import (
 
 func journalFixture() journalPage {
 	return journalPage{Version: 1, Oldest: 1, Newest: 2, Entries: []journalEntry{
-		{Sequence: 1, Time: "2026-11-04T12:00:00.123Z", Component: "provider", Trigger: "manual", Operation: "aaaaaaaaaaaaaaaa", Execution: "bbbbbbbb", Stream: "command", Text: "$ gh codespace ssh -c example"},
+		{Sequence: 1, Time: "2026-11-04T12:00:00.123Z", Component: "provider", Trigger: "manual", Operation: "aaaaaaaaaaaaaaaa", Execution: "bbbbbbbb", Stream: "command", Text: "$ ssh -o BatchMode=yes user@remote.example"},
 		{Sequence: 2, Time: "2026-11-04T12:00:01Z", Component: "provider", Trigger: "manual", Operation: "aaaaaaaaaaaaaaaa", Execution: "bbbbbbbb", Stream: "stderr", Text: "actual diagnostic: SSH connection refused\nsecond line <script>not HTML</script>"},
 	}}
 }

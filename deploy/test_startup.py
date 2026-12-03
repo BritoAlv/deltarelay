@@ -56,14 +56,14 @@ class StartupScriptTest(unittest.TestCase):
     def test_missing_configuration_launches_first_run_setup_without_discovering_private_profiles(self):
         self.config.unlink()
         self.environment['DELTARELAY_PROFILE'] = str(self.root)
-        (self.root / '.runtime/codespace-test').mkdir(parents=True)
-        (self.root / '.runtime/codespace-test/tunnel-supervisor.sh').write_text('CODESPACE=unused\n')
+        (self.root / '.runtime/private-test').mkdir(parents=True)
+        (self.root / '.runtime/private-test/tunnel-supervisor.sh').write_text('REMOTE_HOST=unused\n')
         result = self.startup('--no-desktop')
         self.assertEqual(result.returncode, 0, result.stderr)
         args = json.loads(self.events.read_text())
         self.assertIn('--setup', args)
         self.assertIn(str(self.config), args)
-        self.assertNotIn(str(self.root / '.runtime/codespace-test'), args)
+        self.assertNotIn(str(self.root / '.runtime/private-test'), args)
 
     def test_removed_or_unknown_arguments_fail_before_starting_anything(self):
         for args in [('--timeout', '1200'), ('--profile', str(self.root)), ('--unknown',)]:
@@ -128,7 +128,10 @@ class LauncherTest(unittest.TestCase):
     @patch.object(launcher, 'prepare_build')
     @patch.object(launcher, 'controller_status', side_effect=[None, {'version': 2}])
     def test_new_supervisor_builds_offline_then_starts_with_explicit_config(self, status, build, popen, output):
-        launcher.start(self.root, self.path, no_dashboard=True, no_desktop=True)
+        self.config['remote']['pass_env'] = ['REMOTE_PROVIDER_TOKEN']
+        self.save()
+        with patch.dict(os.environ, {'REMOTE_PROVIDER_TOKEN': 'opted-in', 'OPENAI_API_KEY': 'private'}):
+            launcher.start(self.root, self.path, no_dashboard=True, no_desktop=True)
         build.assert_called_once_with(self.root)
         args = popen.call_args.args[0]
         self.assertEqual(args[:2], [sys.executable, '-B'])
@@ -136,6 +139,8 @@ class LauncherTest(unittest.TestCase):
         self.assertIn('--no-dashboard', args)
         self.assertIn('--no-desktop', args)
         self.assertTrue(popen.call_args.kwargs['start_new_session'])
+        self.assertEqual(popen.call_args.kwargs['env']['REMOTE_PROVIDER_TOKEN'], 'opted-in')
+        self.assertNotIn('OPENAI_API_KEY', popen.call_args.kwargs['env'])
 
     @patch.object(launcher.subprocess, 'Popen')
     @patch.object(launcher, 'prepare_build')
@@ -152,7 +157,7 @@ class LauncherTest(unittest.TestCase):
 
     def test_provider_is_required_and_old_configuration_is_rejected(self):
         from supervision.config import validate
-        for change in ({'remote': None}, {'codespace': {}}, {'components': {'tunnel': {}}}, {'components': {'relay': {}}}):
+        for change in ({'remote': None}, {'components': {'tunnel': {}}}, {'components': {'relay': {}}}):
             with self.subTest(change=change), self.assertRaises(ProviderError):
                 validate({**self.config, **change})
         config = dict(self.config)

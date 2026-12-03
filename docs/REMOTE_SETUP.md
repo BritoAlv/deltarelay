@@ -1,4 +1,4 @@
-# Set up a remote host from the dashboard
+# Set up a remote computer from the dashboard
 
 For a new installation, run from the checkout:
 
@@ -13,9 +13,9 @@ frontend is not stopped.
 
 If the default private supervisor configuration does not exist, startup creates
 local onboarding configuration and opens the dashboard services without attempting
-remote recovery. Visit **http://127.0.0.1:8790/controls**, choose **SSH host** or
-**GitHub Codespace**, enter its existing SSH alias/`user@host` or Codespace name,
-and select a **new** private remote directory. Confirm **Set up remote host…**.
+remote recovery. Visit **http://127.0.0.1:8790/controls**, enter the computer's
+SSH alias or `user@host`, and choose a **new** private remote directory.
+Confirm **Set up remote computer…**.
 There is no need to hand-write provider configuration, generate tokens, copy a
 binary, or initialize an identity pin.
 
@@ -23,18 +23,12 @@ binary, or initialize an identity pin.
 
 - Local Go, Python 3, Node/pnpm and the dashboard's offline dependency cache.
 - An existing Linux amd64/arm64 host with Python 3. Go is not needed remotely.
-- For SSH: working noninteractive key/agent authentication and an already-trusted
-  host key. Host-key verification is never disabled. Custom SSH configurations
-  belong in your normal SSH alias; the form also accepts a numeric SSH port.
-  SSH is the default for a remote computer or VPS; no GitHub account, GitHub CLI,
-  or Codespace configuration is required. Wake and shutdown depend on provider
-  capabilities; the SSH provider does not manage the machine's power state.
-- For Codespaces: a current authenticated `gh` CLI and an existing Codespace.
-  Confirmation authorizes resuming this selected machine, which can incur compute
-  charges. If the CLI uses exported `GH_TOKEN`/`GITHUB_TOKEN`, those variable names
-  are explicitly selected for subsequent provider recovery; values stay private.
+- Working noninteractive SSH key or agent authentication and an already-trusted
+  host key. Put custom SSH options in your usual SSH configuration; the form
+  also accepts a numeric SSH port.
+  The SSH provider does not manage machine power.
 
-Setup does not create a VM/Codespace, install packages, grant sudo, manage TLS, open
+Setup does not create a virtual machine, install packages, grant sudo, manage TLS, open
 a public listener, sign in to model providers, or modify OpenCode configuration.
 For an existing relay or direct HTTPS, use the manual [setup](SETUP.md) and
 [provider configuration](REMOTE_PROVIDERS.md). Existing supervisor files are reused
@@ -55,7 +49,7 @@ unchanged; startup never replaces an existing deployment with onboarding default
    from this exact interrupted setup. Existing deployments, symlinked paths,
    changed credentials, and different identities are refused, not overwritten.
 5. The relay starts as an unprivileged detached process, listening only on remote
-   loopback. For SSH hosts, it binds the preferred port (default `8787`), tries
+   loopback. It binds the preferred port (default `8787`), tries
    up to eight adjacent ports if it is busy, then lets Linux choose a free port
    if needed. Setup records the port actually bound for the tunnel and recovery.
    Authenticated `/info` must match the new identity and enable forwarding. No

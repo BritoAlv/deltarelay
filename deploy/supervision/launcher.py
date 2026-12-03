@@ -48,10 +48,11 @@ def start(project, config_file, no_dashboard=False, no_desktop=False, report=Non
             command.append('--no-dashboard')
         if no_desktop:
             command.append('--no-desktop')
+        pass_env = config.get('remote', {}).get('pass_env', ())
         fd = os.open(directory / 'supervisor.log', os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, 'ab') as log:
             child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                                     start_new_session=True, cwd=project, env=environment(allow_gh=True))
+                                     start_new_session=True, cwd=project, env=environment(pass_env=pass_env))
         deadline = time.monotonic() + 40
         while not controller_status(directory / 'supervisor.sock'):
             if child.poll() is not None or time.monotonic() >= deadline:
@@ -62,6 +63,6 @@ def start(project, config_file, no_dashboard=False, no_desktop=False, report=Non
     if dashboard.get('port'):
         emit(f'Dashboard: http://127.0.0.1:{dashboard["port"]}')
         if 'remote' not in config:
-            emit(f'Set up your remote host: http://127.0.0.1:{dashboard["port"]}/controls')
+            emit(f'Set up your remote computer: http://127.0.0.1:{dashboard["port"]}/controls')
     emit('Remote-host controls depend on provider capabilities. Automatic wake is off by default.')
     return config

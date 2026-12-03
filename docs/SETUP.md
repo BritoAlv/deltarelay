@@ -1,7 +1,7 @@
 # OpenCode Desktop setup
 
-This guide is self-contained for a fresh clone; no original developer paths,
-private test profiles, or Codespace deployment are required.
+This guide works from a fresh clone with your own remote computer and OpenCode
+profile.
 
 OpenCode Desktop is the main frontend in this guide. It is manual-only: normal
 startup and **Start system** never open it, so start it from the dashboard's
@@ -12,7 +12,7 @@ alongside Desktop, TUI, and Varro. See
 [OpenChamber + DeltaRelay](OPENCHAMBER.md). Installing OpenChamber does not change
 the plugin setup below or start a second server.
 
-For an existing Linux SSH host or Codespace, [dashboard remote setup](REMOTE_SETUP.md)
+For an existing Linux computer with SSH, [dashboard remote setup](REMOTE_SETUP.md)
 automates the build, credential generation, transfer, startup, identity pin, and
 local connection configuration. The instructions below remain the manual path,
 including direct HTTPS and OpenCode plugin activation.
@@ -45,7 +45,7 @@ are forwarded for the original API request, without translating model formats.
 - Node.js 22+ for plugin tests and generating configuration, and a C compiler
   for `go test -race`. No npm dependencies need installing. Make is optional.
 - SSH for the recommended tunnel deployment; systemd only if using the optional
-  service examples. The Codespace recovery helpers are not needed for this setup.
+  service examples.
 - An existing working OpenCode provider connection. DeltaRelay does not create
   new provider accounts or sign you in.
 - A VPS you trust with your conversation and provider credentials. HTTPS/SSH
@@ -318,7 +318,7 @@ idle project eviction, and subsequent token refreshes.
 The option defaults to `[]` and must contain only IDs in `providers`. Enable it
 only for providers you deliberately use with token sharing; remove the opt-in
 when switching that provider to an ordinary API-key connection.
-It does not fix expired authorization, provider outages, or a stopped Codespace.
+It does not fix expired authorization, provider outages, or a powered-off remote computer.
 
 Avoid another plugin rewriting the destination after this plugin. Verify that
 the plugin loaded successfully in OpenCode, then make a small model request and

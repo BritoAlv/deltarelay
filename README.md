@@ -118,7 +118,7 @@ with no automatic direct-provider fallback.
 1. **On your PC:** compute the original request body's SHA-256 and byte length,
    and split it into content-defined chunks.
 2. **Across the connection:** upload only chunks the relay is missing.
-3. **On the VPS/remote host:** verify the chunks, rebuild the body in order, and
+3. **On the remote computer:** verify the chunks, rebuild the body in order, and
    compare its SHA-256 and length with the original manifest.
 4. **Only after verification:** forward the reconstructed body to the provider.
    An integrity mismatch stops the request.
@@ -155,17 +155,13 @@ and [retention and limits](docs/PROTOCOL.md#6-retention-and-limits).
 
 ### Local workspace, remote relay, and controls
 
-![Actual dashboard architecture map showing OpenChamber and Varro in VS Code attaching through their shared frontend health gate, local OpenCode components, encrypted tunnel, remote relay and storage, model provider, and the independent dashboard and recovery control plane.](docs/images/dashboard-architecture.png)
+![Dashboard architecture map showing local frontends and OpenCode, an encrypted tunnel to the remote computer and its relay, cache, and response mailbox, plus the model provider and the independent control plane.](docs/images/dashboard-architecture.png)
 
-Actual dashboard architecture view captured November 18, 2026 (local time),
-using GitHub Codespaces as the remote host. It is a read-only map of live
-supervisor topology: selecting a component highlights its connections, while
-lifecycle state and actions are on the **Controls** tab. The map distinguishes
-model-request/response flow from checks, recovery, and management. Request content
-and forwarding credentials still pass through the trusted relay. This capture
-predates the separate **Response mailbox** node, its saved-bytes return lane, and
-the remote host's heading treatment in the current map. See
-[architecture](docs/ARCHITECTURE.md).
+This example shows the dashboard's read-only architecture view using test data.
+In a running deployment, the map shows the supervisor's topology: select a
+component to highlight its connections or use the **Controls** tab for lifecycle
+actions. The map distinguishes model traffic from checks, recovery, and
+management. See [architecture](docs/ARCHITECTURE.md).
 
 The local dashboard can also group retained requests by the saved OpenCode
 credential **label** used for each call — API keys and OAuth access tokens — and
@@ -225,9 +221,8 @@ component controls.
 - **Dashboard:** Python 3, Node.js 22.12+, pnpm 11+, and cached dependencies for
   [offline installation](docs/DASHBOARD.md#build-entirely-offline).
 - **Launcher:** uv and an existing Python 3.14 installation; downloads are disabled.
-- **Remote setup:** An existing trusted Linux amd64/arm64 host with Python 3,
-  noninteractive SSH authentication, and a trusted host key. Codespaces also
-  requires an authenticated current `gh` CLI and an existing Codespace.
+- **Remote setup:** An existing trusted Linux amd64/arm64 computer with Python 3,
+  noninteractive SSH authentication, and a trusted host key.
 - **OpenCode integration:** OpenCode V2, a working provider connection, and Node.js
   22+. The plugin has no npm dependencies.
 - **Frontend:** OpenCode Desktop, TUI, or the optional OpenChamber Desktop. All
@@ -254,9 +249,9 @@ After preparing the [dashboard dependencies](docs/DASHBOARD.md), start setup:
 uv run ./deltarelay start --no-frontend
 ```
 
-Open **http://127.0.0.1:8790/controls → Set up remote host** and select an existing
-SSH host or Codespace and a new private remote directory. Setup builds and
-transfers the relay and saves private credentials and connection configuration.
+Open **http://127.0.0.1:8790/controls → Set up remote computer** and enter its
+SSH address and a new private remote directory. Setup builds and transfers the
+relay and saves private credentials and connection configuration.
 It does not create machines, install system packages, or provision public TLS.
 See the [remote setup guide](docs/REMOTE_SETUP.md).
 
@@ -313,18 +308,18 @@ startup; credentials and Desktop profiles are not included in a fresh clone.
 See [supervision and controls](docs/SUPERVISION.md) for configuration and service
 management details.
 
-To stop managed local services and the remote host—and confirm remote shutdown
-for billing—use **Shut down system…** in System controls or the same operation
-from a script:
+To stop managed local services, use **Shut down system…** in System controls
+or the same operation from a script. If the remote provider supports power
+management, this also requests and confirms remote shutdown:
 
 ```sh
 uv run ./deltarelay stop --yes
 ```
 
-This disables automatic reconnect and wake before cancelling recovery, stopping
-the tunnel, and asking the provider to stop compute. A timeout is reported as
-unconfirmed and may still incur compute charges. For Codespaces, see
-[confirmed shutdown](docs/CODESPACES.md#confirmed-shutdown-for-billing-safety).
+This disables automatic reconnect and wake before cancelling recovery and stopping
+the tunnel. With a provider that can stop the remote computer, a shutdown timeout
+is reported as unconfirmed and compute charges may continue. See
+[remote shutdown](docs/REMOTE_PROFILES.md#remote-shutdown).
 
 ### Optional: quick local trial without a model account
 
@@ -374,11 +369,11 @@ Installed-OpenCode tests (`make opencode-test`) and performance comparisons
 
 ## Documentation
 
-- [OpenCode Desktop and VPS setup](docs/SETUP.md)
+- [OpenCode Desktop and remote computer setup](docs/SETUP.md)
 - [OpenChamber + DeltaRelay](docs/OPENCHAMBER.md)
 - [Varro + VS Code integration](docs/VARRO_VSCODE.md)
 - [Automatic remote setup](docs/REMOTE_SETUP.md)
-- [Per-host profiles and Codespace organization](docs/CODESPACES.md)
+- [Per-host profiles](docs/REMOTE_PROFILES.md)
 - [Dashboard, offline builds, and measurements](docs/DASHBOARD.md)
 - [Automatic recovery and service controls](docs/SUPERVISION.md)
 - [Architecture](docs/ARCHITECTURE.md)

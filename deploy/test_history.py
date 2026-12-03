@@ -69,7 +69,7 @@ class HistoryTest(unittest.TestCase):
         self.local = self.project / '.runtime' / 'local'
         self.local.mkdir(parents=True, mode=0o700)
         os.chmod(self.local, 0o700)
-        self.profiles = self.project / '.runtime' / 'codespaces'
+        self.profiles = self.project / '.runtime' / 'remote-hosts'
         self.profiles.mkdir(parents=True, mode=0o700)
         os.chmod(self.profiles, 0o700)
 
@@ -166,7 +166,7 @@ class HistoryTest(unittest.TestCase):
         self.write_private(self.local / 'relay.token', 'a' * 64)
         self.write_private(self.local / 'local.token', 'b' * 64)
         self.write_private(self.local / 'state', 'c' * 64)
-        os.symlink('codespaces/alpha', self.project / '.runtime' / 'current')
+        os.symlink('remote-hosts/alpha', self.project / '.runtime' / 'current')
         config_file = self.project / 'supervisor.json'
         self.write_private(config_file, config)
         updated = history.configure(self.project, config_file, config, report=lambda _: None)

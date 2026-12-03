@@ -1,18 +1,18 @@
 # Remote-host providers, contract v1
 
-DeltaRelay is not tied to GitHub Codespaces. Any existing machine that runs the
-relay and exposes trusted HTTPS or an encrypted tunnel can be used. The remote
+Any existing remote computer that runs the relay and is reachable through
+trusted HTTPS or an encrypted tunnel can be used. The remote
 relay still implements the [DeltaRelay protocol](PROTOCOL.md); hosting plugins do not
 replace uploads, forwarding, durable responses, authentication, or identity pins.
 The bundled relay and supervisor currently target Linux/POSIX environments.
 
 A **remote-host provider** is a trusted local executable that describes how to
 connect to and optionally manage an existing deployment. It can be written in
-any language and live outside this repository. No registration, rebuild, GitHub
-account, plugin marketplace, or automatic download is required. Contract v1 does
+any language and live outside this repository. No registration, rebuild, plugin
+marketplace, or automatic download is required. Contract v1 does
 **not** create machines, install software, initialize stores, or delete resources.
 The separate [dashboard first-run setup](REMOTE_SETUP.md) can install the relay
-on a selected existing SSH host or Codespace after explicit confirmation, then
+on an existing remote computer over SSH after explicit confirmation, then
 save ordinary provider configuration for subsequent recovery.
 
 ## Configure an existing host
@@ -44,7 +44,7 @@ symlink. Executables and their dependencies are explicitly trusted local code,
 not sandboxed. Keep credentials in private files or explicitly selected variables.
 
 To keep several existing hosts side by side and switch between them with one
-pointer, see [per-host profiles and Codespace organization](CODESPACES.md). The
+pointer, see [remote computer profiles](REMOTE_PROFILES.md). The
 provider contract below is unchanged; the profile layout only selects which
 private `provider.json` and relay identity are active.
 
@@ -54,8 +54,8 @@ same stable URL. Allowed origins are trusted HTTPS, or HTTP on `127.0.0.1`,
 `localhost`, or `::1` behind an encrypted tunnel. Credentials, paths, queries, and
 fragments are forbidden. A plugin cannot redirect the gateway to a different host.
 
-When `remote` is configured, omit `codespace`, `components.tunnel`, and
-`components.relay`: two owners of the remote connection/service are an error.
+When `remote` is configured, omit `components.tunnel` and `components.relay`:
+the provider owns the remote connection and service.
 Local dashboard, gateway, OpenCode, and optional frontend components
 (OpenChamber/Desktop) remain normal supervisor components. Both frontends are
 manual-only; normal startup and **Start system** never open them. See
@@ -90,7 +90,6 @@ does not prevent the dashboard from opening.
 | --- | --- |
 | `ssh.py` | Foreground OpenSSH tunnel; optional existing service start/restart commands. No cloud power API. |
 | `direct_https.py` | Existing HTTPS relay; no tunnel or administration. |
-| `codespaces.py` | Existing Codespace wake/stop, foreground port forward, and recovery of the existing relay deployment. |
 
 **SSH:** `host` is an existing SSH alias or `user@host`; `relay_url` must be an
 explicit `http://127.0.0.1:PORT`. `remote_port` defaults to 8787. `ssh` optionally
@@ -115,13 +114,6 @@ tunnel-only use.
 `unknown`; core authenticated health determines connectivity. TLS verification is
 never disabled. Use a custom provider if you also need remote service management.
 
-**Codespaces:** configure `name`, `relay_url`, `remote_directory`, and optionally
-`remote_port` (default 18787) / absolute `github_cli`. `remote_directory` is the
-existing deployment layout used by `recover_relay.py`, including its saved store,
-`relay.token`, `upstreams.json`, and `deltarelay-linux-amd64` binary. This provider
-does not install or update those files. A current authenticated `gh` CLI and
-remote Python 3 are needed. Available compute is not proof of SSH/relay readiness.
-
 ### Environment and deadlines
 
 Plugins and their generated tunnels receive a small environment: `PATH`, `HOME`,
@@ -129,7 +121,7 @@ user/locale/timezone, `TMPDIR`, SSH agent, certificate-location, and XDG variabl
 Model credentials, OpenCode server selectors, and cloud credentials are not
 implicitly passed. A plugin can still access your files: this is hygiene, not
 isolation. `remote.pass_env` explicitly selects extra variable names, for example
-`["GH_TOKEN"]` for a Codespaces CLI using exported authentication. `remote.env`
+`["REMOTE_PROVIDER_TOKEN"]` for a provider using exported authentication. `remote.env`
 supplies explicit string overrides. Neither is sent to the browser.
 
 `remote.timeout_seconds` is an integer from 1 to 300, default 120. Read-only calls
@@ -278,10 +270,9 @@ fails or times out. A stop also cancels an active recovery and its command group
 before requesting power-off. It never silently re-enables them on manual wake.
 The core requires a successful power observation before reporting **stopped**;
 `stopping` or an unavailable status is **unconfirmed**, never proof of stopped.
-A tunnel command can itself start a stopped Codespace (the GitHub CLI does this
-when connecting), so the core refuses to start a transport unless it has just
-confirmed the host is running. Do not run a separate retry loop around
-`gh codespace ports forward`; that bypasses this billing guard.
+For a provider that advertises `host.wake`, the supervisor requires a fresh
+`running` state before it starts the tunnel. This prevents connection commands
+that implicitly wake the computer from bypassing the wake settings.
 
 ## Implement your own
 
@@ -292,12 +283,11 @@ when you can honor their safety semantics. You do not need to import DeltaRelay.
 
 Use the read-only checker above, then test your mutations against disposable
 infrastructure with your own fixtures. The repository tests use fake executable
-plugins, a fake GitHub CLI, and local faults—not real cloud accounts or paid work:
+plugins, a local tunnel fixture, and simulated faults:
 
 ```sh
 make recovery-test
-# Include the real dashboard/gateway/relay lifecycle against an isolated fake
-# GitHub CLI (no cloud account or external internet probe):
+# Include the real dashboard/gateway/relay lifecycle against a mock provider:
 make build
 DELTARELAY_RECOVERY_TEST_BINARY="$PWD/bin/deltarelay" make recovery-test
 go test -race ./...
@@ -307,10 +297,11 @@ pnpm test
 
 ## Supported configuration and status
 
-The supervisor requires `remote`; inline `codespace` settings and separately
-configured tunnel/relay components are rejected. Use the bundled Codespaces
-plugin for an existing Codespace deployment. Startup does not rewrite private
-configuration or automatically restart live services to apply an upgrade.
+The supervisor requires `remote` for an existing deployment. Configure its
+transport and recovery through the provider. To change adapters, update only
+the private connection configuration and keep the saved identity pin for the
+same deployment. Startup does not automatically restart live services to apply
+an upgrade.
 
 Supervisor status uses version 2 and exposes `remote` containing only `id`,
 `label`, `host_state`, and `capabilities`. Remote power actions target `remote`.

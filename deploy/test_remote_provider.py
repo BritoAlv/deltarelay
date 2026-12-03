@@ -13,51 +13,7 @@ import check_remote_provider
 import remote_provider as contract
 import supervision.supervisor as control
 from providers.ssh import SSHProvider
-
-
-# Deliberately independent of the runner: the same contract works in any language.
-PLUGIN = '''import json, os, signal, subprocess, sys, time
-request = json.load(sys.stdin)
-config = json.load(open(request['config_file']))
-method = request['method']
-with open(config['log'], 'a') as file: file.write(method + '\\n')
-mode = config.get('mode')
-if mode == 'hang':
-    child = subprocess.Popen([sys.executable, '-c', 'import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(120)'])
-    with open(config['child_pid'], 'w') as file: file.write(str(child.pid))
-    time.sleep(120)
-if mode == 'flood':
-    while True: sys.stdout.write('x' * 65536); sys.stdout.flush()
-if config.get('env_file'):
-    with open(config['env_file'], 'w') as file: json.dump(dict(os.environ), file)
-response = {'protocol_version': 1, 'id': request['id']}
-if config.get('error_method') == method:
-    response['error'] = {'code': config['error_code'], 'retryable': config.get('retryable', False)}
-else:
-    state_file = config['state_file']
-    state = open(state_file).read()
-    if method == 'describe': result = {'id': 'test_host', 'label': 'Custom VPS', 'capabilities': config.get('capabilities', [])}
-    elif method == 'connection': result = config.get('connection', {'relay_url': config['relay_url']})
-    elif method == 'status': result = {'host_state': state}
-    elif method in ('host.wake', 'host.stop'):
-        if method == 'host.stop' and config.get('settings_file'):
-            assert json.load(open(config['settings_file'])) == {'auto_reconnect': False, 'auto_wake': False}
-        state = 'running' if method == 'host.wake' else 'stopped'
-        with open(state_file, 'w') as file: file.write(state)
-        result = {'host_state': 'stopping' if config.get('async_stop') and method == 'host.stop' else state}
-    else: result = {'state_id': config.get('result_identity', request['params']['expected_state_id'])}
-    response['result'] = config.get('result', result)
-if mode == 'wrong_id': response['id'] = 'other'
-if mode == 'version': response['protocol_version'] = 99
-if mode == 'bool_version': response['protocol_version'] = True
-if mode == 'extra': response['diagnostic'] = 'private-secret'
-if mode == 'both': response['error'] = {'code': 'unreachable', 'retryable': True}
-body = json.dumps(response)
-if mode == 'duplicate': body = body[:-1] + ', "id": ' + json.dumps(request['id']) + '}'
-if mode == 'trailing': body += '{}'
-if mode == 'banner': body = 'private-secret\\n' + body
-print(body)
-'''
+from test_support import EXTERNAL_PROVIDER
 
 
 class ProviderTest(unittest.TestCase):
@@ -66,7 +22,7 @@ class ProviderTest(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         self.plugin = self.root / 'plugin.py'
-        self.plugin.write_text(PLUGIN)
+        self.plugin.write_text(EXTERNAL_PROVIDER)
         self.log = self.root / 'operations'
         self.state = self.private('host.state', 'running')
         with socket.socket() as listener:
@@ -185,17 +141,17 @@ class ProviderTest(unittest.TestCase):
 
     def test_ambient_credentials_are_not_inherited_and_opt_in_is_explicit(self):
         self.write_config(env_file=str(self.root / 'env'))
-        values = {'GH_TOKEN': 'gh-secret', 'AWS_ACCESS_KEY_ID': 'aws-id', 'AWS_SECRET_ACCESS_KEY': 'aws-secret',
+        values = {'REMOTE_PROVIDER_TOKEN': 'remote-secret', 'AWS_ACCESS_KEY_ID': 'aws-id', 'AWS_SECRET_ACCESS_KEY': 'aws-secret',
                   'OPENAI_API_KEY': 'provider-secret', 'OPENCODE_SERVER_PASSWORD': 'service-secret', 'CUSTOM_ALLOWED': 'explicit'}
         with patch.dict(os.environ, values):
             self.client().prepare()
             env = json.loads((self.root / 'env').read_text())
             self.assertTrue(all(key not in env for key in values))
-            self.spec['pass_env'] = ['CUSTOM_ALLOWED', 'GH_TOKEN']
+            self.spec['pass_env'] = ['CUSTOM_ALLOWED', 'REMOTE_PROVIDER_TOKEN']
             self.client().prepare()
             env = json.loads((self.root / 'env').read_text())
             self.assertEqual(env['CUSTOM_ALLOWED'], 'explicit')
-            self.assertEqual(env['GH_TOKEN'], 'gh-secret')
+            self.assertEqual(env['REMOTE_PROVIDER_TOKEN'], 'remote-secret')
             self.assertNotIn('AWS_ACCESS_KEY_ID', env)
 
     def test_timeout_and_cancellation_reap_plugin_process_groups(self):
@@ -226,7 +182,7 @@ class ProviderTest(unittest.TestCase):
         snapshot = subject.snapshot()
         self.assertEqual(snapshot['version'], 2)
         self.assertEqual(snapshot['remote']['id'], 'test_host')
-        self.assertNotIn('codespace_state', snapshot)
+        self.assertEqual(set(snapshot['remote']), {'id', 'label', 'capabilities', 'host_state'})
         self.assertNotIn('private-relay-secret', json.dumps(snapshot))
         self.assertNotIn(str(self.path), json.dumps(snapshot))
         self.assertEqual(json.dumps(subject.config, sort_keys=True), original)
@@ -349,7 +305,8 @@ class ProviderTest(unittest.TestCase):
         subject.prepare_provider()
         pid_file = self.root / 'active-child.pid'
         self.write_config(mode='hang', child_pid=str(pid_file))
-        with patch.object(subject, 'probe', return_value='unreachable'):
+        with patch.object(subject, 'probe', return_value='unreachable'), \
+                patch.object(subject, 'internet_probe', return_value='connected'):
             subject.submit({'component': 'remote', 'action': 'wake', 'confirmed': True})
             deadline = time.monotonic() + 15
             while not pid_file.exists() and time.monotonic() < deadline:
@@ -388,7 +345,7 @@ class ProviderTest(unittest.TestCase):
         self.spec['command'] = [sys.executable, '-B', str(Path(__file__).parent / 'providers' / (name + '.py'))]
         return self.client()
 
-    def test_direct_https_and_standalone_example_work_without_github(self):
+    def test_direct_https_and_standalone_example_are_read_only(self):
         self.url = 'https://relay.example.com:8787'
         client = self.bundled('direct_https', {'relay_url': self.url})
         self.assertEqual(client.prepare(), {'relay_url': self.url})
@@ -441,37 +398,6 @@ class ProviderTest(unittest.TestCase):
         with self.assertRaisesRegex(contract.ProviderError, 'identity_mismatch'):
             provider.call('relay.ensure', {'expected_state_id': 'a' * 64})
         self.assertFalse(marker.exists())
-
-    def test_bundled_codespaces_implements_contract_through_mock_cli(self):
-        gh = self.root / 'gh'
-        gh_log = self.root / 'gh-operations'
-        gh.write_text('#!' + sys.executable + '\n' + '''import json, pathlib, sys
-state = pathlib.Path(''' + repr(str(self.state)) + ''')
-with open(''' + repr(str(gh_log)) + ''', 'a') as file: file.write(' '.join(sys.argv[1:]) + '\\n')
-if sys.argv[1] == 'api':
-    if 'GET' in sys.argv: print(json.dumps({'state': state.read_text()}))
-    elif sys.argv[-2].endswith('/start'): state.write_text('Available')
-    elif sys.argv[-2].endswith('/stop'): state.write_text('Shutdown')
-else:
-    sys.stdin.read()
-    print(json.dumps({'state_id': 'a' * 64}))
-''')
-        gh.chmod(0o700)
-        self.state.write_text('Shutdown')
-        client = self.bundled('codespaces', {'name': 'existing-host', 'relay_url': self.url,
-                                          'remote_directory': '~/existing-relay', 'github_cli': str(gh)})
-        client.prepare()
-        self.assertEqual(client.call('status'), {'host_state': 'stopped'})
-        with self.assertRaisesRegex(contract.ProviderError, 'host_stopped'):
-            client.call('relay.ensure', {'expected_state_id': 'a' * 64})
-        self.assertNotIn('/start', gh_log.read_text())
-        # Already-running/stopped transitions do not need a polling delay.
-        self.state.write_text('Available')
-        self.assertEqual(client.call('host.wake'), {'host_state': 'running'})
-        self.assertEqual(client.call('relay.ensure', {'expected_state_id': 'a' * 64}), {'state_id': 'a' * 64})
-        self.state.write_text('Shutdown')
-        self.assertEqual(client.call('host.stop'), {'host_state': 'stopped'})
-
 
 if __name__ == '__main__':
     unittest.main()

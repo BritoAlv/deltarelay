@@ -51,7 +51,7 @@ func (h *Handler) setupStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if target := status.Target; target != nil {
-		if statusFields(fields["target"], "provider", "target", "remote_directory", "ssh_port", "remote_port") == nil || target.Provider != "ssh" && target.Provider != "codespaces" || len(target.Target) == 0 || len(target.Target) > 255 || len(target.RemoteDirectory) > 512 || !strings.HasPrefix(target.RemoteDirectory, "/") && !strings.HasPrefix(target.RemoteDirectory, "~/") || target.SSHPort < 1 || target.SSHPort > 65535 || target.RemotePort < 1024 || target.RemotePort > 65535 {
+		if statusFields(fields["target"], "provider", "target", "remote_directory", "ssh_port", "remote_port") == nil || target.Provider != "ssh" || len(target.Target) == 0 || len(target.Target) > 255 || len(target.RemoteDirectory) > 512 || !strings.HasPrefix(target.RemoteDirectory, "/") && !strings.HasPrefix(target.RemoteDirectory, "~/") || target.SSHPort < 1 || target.SSHPort > 65535 || target.RemotePort < 1024 || target.RemotePort > 65535 {
 			writeUnavailable(w, http.StatusBadGateway, "invalid_supervisor_response")
 			return
 		}

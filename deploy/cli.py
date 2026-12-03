@@ -8,7 +8,7 @@ import sys
 from remote_provider import ProviderError
 from supervision.launcher import start
 from supervision.onboarding import create_config
-from supervision.profiles import active_profile, list_profiles, switch_codespace
+from supervision.profiles import active_profile, list_profiles, switch_profile
 from supervision.shutdown import shutdown
 
 
@@ -70,7 +70,7 @@ def main(argv=None):
     stop.add_argument('--color', choices=('auto', 'always', 'never'), default='auto')
     use = commands.add_parser('use', help='select a private remote-host profile and restart local services',
                               description='Switch the active per-host profile without editing the supervisor configuration.')
-    use.add_argument('profile', nargs='?', help='profile directory under .runtime/codespaces')
+    use.add_argument('profile', nargs='?', help='private remote computer profile name')
     use.add_argument('--config', type=Path, help='private supervisor JSON (defaults to XDG configuration)')
     use.add_argument('--list', action='store_true', help='list profiles without switching')
     use.add_argument('--no-start', action='store_true', help='update the active pointer without restarting services')
@@ -110,7 +110,7 @@ def main(argv=None):
         except ProviderError as error:
             reason = {
                 'supervisor_unavailable': 'The local supervisor is not running, so no shutdown was requested. '
-                                          'Do not start it merely to shut down; use GitHub directly if shutdown is urgent.',
+                                          "Use the remote computer's management interface if shutdown is urgent.",
                 'unsupported_operation': 'The active remote provider does not support confirmed shutdown; '
                                          'stop it through its hosting provider.',
                 'shutdown_not_configured': 'A managed local service has no stop command; nothing was stopped. '
@@ -126,10 +126,10 @@ def main(argv=None):
                 errors.write(reason + (' Automatic recovery and wake remain off after an accepted shutdown.' if accepted else ''), '1;31')
             else:
                 errors.write(f'Shutdown unconfirmed — compute charges may continue ({error}). '
-                             'Automatic recovery and wake remain off. Check System controls or GitHub before retrying.', '1;31')
+                             'Automatic recovery and wake remain off. Check System controls or your hosting provider before retrying.', '1;31')
             return 1
         except Exception:
-            errors.write('Shutdown unconfirmed — compute charges may continue. Check System controls or GitHub. '
+            errors.write('Shutdown unconfirmed — compute charges may continue. Check System controls or your hosting provider. '
                          'An accepted shutdown keeps automatic recovery and wake disabled.', '1;31')
             return 1
         remote = snapshot.get('remote') or {}
@@ -169,7 +169,7 @@ def use_profile(project, args, console, errors):
     if args.list or not args.profile:
         names = list_profiles(project)
         if not names:
-            console.write('  No private profiles found under .runtime/codespaces.', '33')
+            console.write('  No private remote computer profiles found.', '33')
             return 0
         active = active_profile(project)
         for name in names:
@@ -179,7 +179,7 @@ def use_profile(project, args, console, errors):
     config = args.config or default_config()
     try:
         console.report(f'Switching the active remote-host profile to {args.profile}')
-        switch_codespace(project, args.profile, config, restart=not args.no_start, report=console.report)
+        switch_profile(project, args.profile, config, restart=not args.no_start, report=console.report)
     except KeyboardInterrupt:
         errors.write('Switch interrupted. Local services may need a restart.', '33')
         return 130

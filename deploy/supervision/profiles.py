@@ -1,8 +1,7 @@
 """Private per-host profiles and the active-profile pointer.
 
-Each remote host gets a private directory under ``.runtime/codespaces``.  The
-active profile is selected by the ``.runtime/current`` symlink, so switching
-hosts changes one pointer instead of rewriting the supervisor configuration.
+New connection profiles live under ``.runtime/remote-hosts``. The
+``.runtime/current`` symlink selects the active profile.
 """
 
 import os
@@ -10,9 +9,10 @@ from pathlib import Path
 import re
 import signal
 import stat
+from threading import Event
 import time
 
-from remote_provider import ProviderError, private_json
+from remote_provider import ExecutableProvider, ProviderError, private_json
 
 from .process import matches, process
 
@@ -27,7 +27,8 @@ def runtime_root(project):
 
 
 def profiles_root(project):
-    return runtime_root(project) / 'codespaces'
+    current = _current_profile_path(project)
+    return current.parent if current is not None else runtime_root(project) / 'remote-hosts'
 
 
 def current_link(project):
@@ -64,7 +65,9 @@ def resolve_profile(project, name):
     """Validate one profile and return its private paths and identity."""
     if not valid_name(name):
         raise ProviderError('invalid_profile_name')
-    path = profiles_root(project) / name
+    root = profiles_root(project)
+    private_directory(root)
+    path = root / name
     private_directory(path)
     try:
         provider = private_json(path / 'provider.json')
@@ -72,7 +75,7 @@ def resolve_profile(project, name):
         raise
     except (OSError, ValueError):
         raise ProviderError('invalid_profile') from None
-    if not isinstance(provider, dict) or not isinstance(provider.get('name'), str) or not provider['name']:
+    if not isinstance(provider, dict):
         raise ProviderError('invalid_profile')
     try:
         token = private_text(path / 'relay.token')
@@ -108,27 +111,38 @@ def list_profiles(project):
     return result
 
 
-def active_profile(project):
+def _current_profile_path(project):
     try:
-        target = os.readlink(current_link(project))
+        parts = Path(os.readlink(current_link(project))).parts
     except OSError:
         return None
-    parts = Path(target).parts
-    if len(parts) == 2 and parts[0] == 'codespaces' and valid_name(parts[1]):
-        return parts[1]
-    return None
+    if len(parts) != 2 or not all(valid_name(part) for part in parts):
+        return None
+    path = runtime_root(project).joinpath(*parts)
+    # An existing pointer can keep using its original private profile directory.
+    # Only accept a direct child of .runtime; never follow a directory symlink.
+    try:
+        private_directory(path.parent)
+    except ProviderError:
+        return None
+    return path
+
+
+def active_profile(project):
+    path = _current_profile_path(project)
+    return path.name if path is not None else None
 
 
 def point_current(project, name):
     """Atomically point ``.runtime/current`` at one validated profile."""
-    resolve_profile(project, name)
+    profile = resolve_profile(project, name)
     root = runtime_root(project)
     link = current_link(project)
     if (link.exists() or link.is_symlink()) and not link.is_symlink():
         raise ProviderError('unsafe_current_pointer')
     temporary = root / f'.current.{os.getpid()}.{time.time_ns()}'
     try:
-        os.symlink(str(Path('codespaces') / name), temporary, target_is_directory=True)
+        os.symlink(str(profile['path'].relative_to(root)), temporary, target_is_directory=True)
         os.replace(temporary, link)
     finally:
         if temporary.is_symlink() or temporary.exists():
@@ -262,7 +276,14 @@ def _stop_gateway(config, report):
 
 def _stop_tunnel(config, report):
     path = Path(config['profile']) / 'control/provider-tunnel.pid'
-    if _stop_pid_file(path, ('codespace', 'ports', 'forward')):
+    if not path.is_file() or not config.get('remote'):
+        return
+    try:
+        provider = ExecutableProvider(config['remote'], config['relay_url'], Event())
+        tunnel = provider.prepare().get('tunnel')
+    except (ProviderError, OSError, ValueError):
+        return
+    if tunnel and _stop_pid_file(path, tunnel['command']):
         report('Stopped local remote connection')
 
 
@@ -321,7 +342,7 @@ def start_local(project, config_path, config, report=print):
     return snapshot
 
 
-def switch_codespace(project, name, config_path, *, restart=True, report=print):
+def switch_profile(project, name, config_path, *, restart=True, report=print):
     """Select one profile, optionally restarting local services on it."""
     info = resolve_profile(project, name)
     config_path = Path(config_path)

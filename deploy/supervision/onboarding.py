@@ -15,7 +15,6 @@ import tarfile
 import tempfile
 
 from remote_provider import ProviderError, private_json, run_command
-from providers.codespaces import CodespacesProvider
 from providers.ssh import SSHProvider
 from .history import CAPTURES_NAME, STATS_NAME
 from .state import save_json
@@ -125,10 +124,9 @@ def validate_request(value):
     if value['confirmed'] is not True:
         raise ProviderError('confirmation_required')
     provider, target, directory = value['provider'], value['target'], value['remote_directory']
-    if provider not in ('ssh', 'codespaces') or not isinstance(target, str) or len(target) > 255:
+    if provider != 'ssh' or not isinstance(target, str) or len(target) > 255:
         raise ProviderError('invalid_setup_request')
-    pattern = r'[A-Za-z0-9_][A-Za-z0-9_.@:\[\]-]*' if provider == 'ssh' else r'[A-Za-z0-9][A-Za-z0-9-]*'
-    if not re.fullmatch(pattern, target):
+    if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.@:\[\]-]*', target):
         raise ProviderError('invalid_setup_request')
     if (not isinstance(directory, str) or not 1 <= len(directory) <= 512 or
             any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in directory) or
@@ -150,10 +148,15 @@ class RemoteSetup:
     def status(self, busy=False):
         enabled = 'setup' in self.config and 'remote' not in self.config
         target = None
+        last_error = self.last_error
         if enabled and (self.pending.exists() or self.pending.is_symlink()):
             target = private_json(self.pending)['request']
+            if not isinstance(target, dict) or target.get('provider') != 'ssh':
+                # Keep the original reservation and identity. Retrying under a
+                # different transport could target a different deployment.
+                enabled, target, last_error = False, None, 'setup_provider_unsupported'
         return {'version': 1, 'available': enabled, 'required': 'remote' not in self.config,
-                'busy': enabled and busy, 'last_error': self.last_error, 'target': target}
+                'busy': enabled and busy, 'last_error': last_error, 'target': target}
 
     def request(self, value):
         if 'setup' not in self.config or 'remote' in self.config:
@@ -169,7 +172,7 @@ class RemoteSetup:
     def install(self, request):
         project = Path(self.config['setup']['project'])
         pending = private_json(self.pending) if self.pending.exists() else {
-            'request': request, 'state_id': secrets.token_hex(32), 'auto_port': request['provider'] == 'ssh',
+            'request': request, 'state_id': secrets.token_hex(32), 'auto_port': True,
         }
         if pending['request'] != request:
             raise ProviderError('setup_target_locked')
@@ -182,19 +185,10 @@ class RemoteSetup:
         def run(command, **kwargs):
             return run_command(command, cancel=self.cancel, trace=self.journal.sink('setup'), **kwargs)
 
-        provider_config = {'relay_url': self.config['relay_url'], 'remote_port': request['remote_port']}
-        if request['provider'] == 'ssh':
-            provider_config.update(host=request['target'], ssh_options=['-p', str(request['ssh_port'])])
-            provider = SSHProvider(provider_config, run=run)
-            prefix = [*provider.ssh, request['target']]
-        else:
-            provider_config.update(name=request['target'], remote_directory=request['remote_directory'])
-            provider = CodespacesProvider(provider_config, run=run, stop=self.cancel)
-            # Setup confirmation includes permission to resume this selected host.
-            provider.call('host.wake')
-            prefix = [provider.cli, 'codespace', 'ssh', '-c', request['target'], '--',
-                      '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15',
-                      '-o', 'ServerAliveInterval=10', '-o', 'ServerAliveCountMax=2']
+        provider_config = {'relay_url': self.config['relay_url'], 'remote_port': request['remote_port'],
+                           'host': request['target'], 'ssh_options': ['-p', str(request['ssh_port'])]}
+        provider = SSHProvider(provider_config, run=run)
+        prefix = [*provider.ssh, request['target']]
         self.journal.write('event', 'Checking remote Linux/Python and CPU architecture', component='setup')
         helper = (project / 'deploy/install_relay.py').read_text()
         command = ['python3', '-c', helper, '--root', request['remote_directory'],
@@ -212,7 +206,7 @@ class RemoteSetup:
             binary = Path(temporary) / 'deltarelay'
             self.journal.write('event', f'Building the Linux {arch} relay offline', component='setup')
             run([go, '-C', str(project), 'build', '-trimpath', '-o', str(binary), './cmd/deltarelay'],
-                timeout=180, allow_gh=False,
+                timeout=180,
                 env={'GOOS': 'linux', 'GOARCH': arch, 'CGO_ENABLED': '0',
                      'GOPROXY': 'off', 'GOSUMDB': 'off', 'GOTOOLCHAIN': 'local'})
             files = {'deltarelay': binary.read_bytes(), 'relay.token': (token + '\n').encode(),
@@ -235,22 +229,19 @@ class RemoteSetup:
                 not isinstance(result.get('root'), str) or not result['root'].startswith('/')):
             raise ProviderError('invalid_setup_response')
         root = result['root']
-        if request['provider'] == 'ssh':
-            port = request['remote_port']
-            if auto_port:
-                port = result.get('remote_port')
-                if type(port) is not int or not 1024 <= port <= 65535:
-                    raise ProviderError('invalid_setup_response')
-                provider_config['remote_port'] = port
-                self.journal.write('event', f'Assigned remote relay port: {port}', component='setup')
-            arguments = ['python3', root + '/recover_relay.py', '--root', root,
-                         '--expected-state-id', expected, '--port', str(port)]
-            if auto_port:
-                arguments.append('--auto-port')
-            provider_config.update(relay_state_file=root + '/cache/mailbox/identity.json',
-                                   start_command=arguments, restart_command=[*arguments, '--restart'])
-        else:
-            provider_config['remote_directory'] = root
+        port = request['remote_port']
+        if auto_port:
+            port = result.get('remote_port')
+            if type(port) is not int or not 1024 <= port <= 65535:
+                raise ProviderError('invalid_setup_response')
+            provider_config['remote_port'] = port
+            self.journal.write('event', f'Assigned remote relay port: {port}', component='setup')
+        arguments = ['python3', root + '/recover_relay.py', '--root', root,
+                     '--expected-state-id', expected, '--port', str(port)]
+        if auto_port:
+            arguments.append('--auto-port')
+        provider_config.update(relay_state_file=root + '/cache/mailbox/identity.json',
+                               start_command=arguments, restart_command=[*arguments, '--restart'])
         provider_file = self.directory / 'setup-provider.json'
         if provider_file.exists() or provider_file.is_symlink():
             if private_json(provider_file) != provider_config:
@@ -264,10 +255,8 @@ class RemoteSetup:
         else:
             create_file(pin, json.dumps(expected).encode())
         updated = copy.deepcopy(self.config)
-        updated['remote'] = {'command': [sys.executable, '-B', str(project / 'deploy/providers' / (request['provider'] + '.py'))],
+        updated['remote'] = {'command': [sys.executable, '-B', str(project / 'deploy/providers/ssh.py')],
                              'config_file': str(provider_file)}
-        if request['provider'] == 'codespaces':
-            updated['remote']['pass_env'] = [key for key in ('GH_TOKEN', 'GITHUB_TOKEN') if key in os.environ]
         config_file = Path(self.config['setup']['config_file'])
         if private_json(config_file) not in (self.config, updated):
             raise ProviderError('setup_configuration_changed')

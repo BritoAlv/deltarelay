@@ -1,33 +1,33 @@
-# Per-host profiles and Codespace organization
+# Remote computer profiles
 
-DeltaRelay keeps one private profile directory per remote host or GitHub
-Codespace. Switching hosts changes a single active-profile pointer; the
-supervisor, local token, OpenCode profile, gateway address, and plugin
-configuration stay the same.
+DeltaRelay keeps one private connection profile per remote computer.
+Switching computers changes a single active-profile pointer. The shared OpenCode
+profile, local token, gateway address, and plugin configuration stay the same.
 
 Everything described here is private runtime state. Keep the profile root
-outside Git and never commit tokens, account wrappers, identity pins, captures,
-or personal host names.
+outside Git and never commit tokens, identity pins, captures, or host names.
 
 ## Layout
 
 ```text
 .runtime/
-  codespace-profile/              # shared local profile: OpenCode, frontends, control
+  local-profile/                  # shared local profile: OpenCode, frontends, control
     dashboard-stats.json          # one host-labelled dashboard history
     captures/                     # request evidence for every host
     openchamber/                  # optional OpenChamber app/desktop state
-  current -> codespaces/alpha     # active remote host; the only switching pointer
-  accounts/
-    <account>.gh                  # optional private GitHub CLI account wrapper
-  codespaces/
+  current -> remote-hosts/alpha   # active remote computer
+  remote-hosts/
     alpha/
-      provider.json               # provider kind, host name, remote directory
+      provider.json               # settings for the configured connection provider
       relay.token                 # shared PC <-> remote relay secret
       state/relay-state.json      # pinned remote relay identity
     beta/
       ...
 ```
+
+New layouts use `.runtime/remote-hosts/`. An existing `.runtime/current`
+pointer to a private profile directory can keep using that directory in place.
+Keep the configured shared `profile` path even if you change connection profiles.
 
 - `provider.json`, `relay.token`, `state/relay-state.json`, and the state
   directory are private regular files/directories (`0600` files, `0700`
@@ -60,7 +60,7 @@ The supervisor configuration points through the pointer:
   "relay_token_file": "/absolute/path/.runtime/current/relay.token",
   "relay_state_file": "/absolute/path/.runtime/current/state/relay-state.json",
   "remote": {
-    "command": ["/usr/bin/python3", "-B", "/absolute/path/deploy/providers/codespaces.py"],
+    "command": ["/usr/bin/python3", "-B", "/absolute/path/deploy/providers/ssh.py"],
     "config_file": "/absolute/path/.runtime/current/provider.json"
   },
   "components": {
@@ -69,8 +69,8 @@ The supervisor configuration points through the pointer:
         "/absolute/path/bin/deltarelay", "gateway",
         "--token-file", "/absolute/path/.runtime/current/relay.token",
         "--state-dir", "/absolute/path/.runtime/current/state",
-        "--stats-file", "/absolute/path/.runtime/codespace-profile/dashboard-stats.json",
-        "--capture-dir", "/absolute/path/.runtime/codespace-profile/captures",
+        "--stats-file", "/absolute/path/.runtime/local-profile/dashboard-stats.json",
+        "--capture-dir", "/absolute/path/.runtime/local-profile/captures",
         "--opencode-service-file", "/absolute/path/.local/state/opencode/service.json",
         "--history-host", "alpha"
       ]
@@ -79,8 +79,9 @@ The supervisor configuration points through the pointer:
 }
 ```
 
-Future hosts are added under `codespaces/`; the supervisor file does not need
-to be edited again.
+Profiles selected by this supervisor use the same provider executable and local
+relay URL. For example, each SSH profile can forward the same local port to a
+different computer or remote port. See [provider settings](REMOTE_PROVIDERS.md).
 
 ## Selecting a profile
 
@@ -104,75 +105,38 @@ The default supervisor configuration is
 `${XDG_CONFIG_HOME:-$HOME/.config}/deltarelay/supervisor.json`. Use `--config`
 when the private supervisor file lives elsewhere.
 
-## Confirmed shutdown for billing safety
+## Remote shutdown
 
 Use the dashboard **Shut down system…** action or the same operation from a
 script:
 
 ```sh
 ./deltarelay stop --yes
-# Stop only the existing Codespace and its local tunnel:
+# Stop the remote computer and its local tunnel, when the provider supports it:
 ./deltarelay stop --yes --remote-only
 ```
 
-If the supervisor is not running, the command reports that no shutdown was
-requested and does not start one; starting it could trigger recovery. Stop the
-Codespace through GitHub directly in that case.
+If the supervisor is not running, use the computer's own management interface
+to shut it down. The command does not start the supervisor.
 
 The command asks the running supervisor to persist stopped intent, disable
 automatic reconnect and wake, cancel any recovery in progress, stop the local
-tunnel, call the GitHub stop endpoint with the profile's configured `github_cli`,
-and poll GitHub until the Codespace reports **Shutdown**. A lost stop response is
-confirmed with read-only status checks and is never blindly repeated by the
-provider. If confirmation fails, the command exits nonzero and says that compute
-charges may continue; recovery and wake stay off. It never starts a supervisor as
-a fallback. Storage charges may continue after compute stops. Resuming requires
-an explicit **Start system** or wake confirmation.
+tunnel, and, if the provider supports `host.stop`, request power-off and check
+status until stopped. On timeout it reports that shutdown is unconfirmed and
+compute charges may continue. Storage charges may continue after compute stops.
+Resuming requires an explicit **Start system** or wake confirmation.
 
-Do not run a separate reconnect loop around `gh codespace ports forward`. GitHub
-CLI connection commands can start a stopped Codespace themselves, which bypasses
-DeltaRelay's opt-in wake policy. Only the supervisor's managed tunnel has the
-power-state check and shutdown ordering.
-
-## GitHub account selection
-
-A Codespace provider may run the GitHub CLI without changing the globally
-active `gh` account. Put a private executable wrapper under `.runtime/accounts/`
-and reference it from that profile's `provider.json`:
-
-```json
-{
-  "name": "<codespace-name>",
-  "relay_url": "http://127.0.0.1:18787",
-  "remote_port": 18787,
-  "remote_directory": "/home/codespace/.local/share/deltarelay/<profile>",
-  "github_cli": "/absolute/path/.runtime/accounts/<account>.gh"
-}
-```
-
-Example wrapper:
-
-```sh
-#!/bin/sh
-set -eu
-GH=/absolute/path/to/gh
-GH_TOKEN=$("$GH" auth token --user <github-account>) || exit 1
-export GH_TOKEN
-# Do not exec here: the supervisor verifies the tunnel process by its wrapper
-# argv. The wrapper stays in front and waits for the GitHub CLI.
-"$GH" "$@"
-```
-
-The wrapper resolves its own token for each invocation. Do not put tokens in
-argv, provider configuration, repository files, or the wrapper itself. Do not
-commit wrappers or account names. The globally active account is unaffected.
+The bundled SSH and HTTPS providers do not control machine power. For those
+connections, manage power separately from the supervisor.
 
 ## Creating a new profile
 
 1. Complete remote setup for the new host, as described in
    [remote setup](REMOTE_SETUP.md), or install the relay manually as described
    in [OpenCode setup](SETUP.md).
-2. Create `.runtime/codespaces/<name>/` with mode `0700`.
+2. Create `.runtime/remote-hosts/<name>/` with mode `0700` on both the root
+   and the new profile directory. If `.runtime/current` already selects a
+   profile, add the new one under the same private root.
 3. Save the host's provider configuration as `provider.json` with mode `0600`.
 4. Write a new `relay.token` and `state/relay-state.json` for that deployment
    with mode `0600`. Never reuse another host's token or identity.

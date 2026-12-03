@@ -155,5 +155,5 @@ def validate(config):
         raise ControlError('remote_provider_required')
     if 'remote' in config:
         validate_spec(config['remote'])
-    if 'codespace' in config or any(name in config['components'] for name in ('tunnel', 'relay')):
+    if any(name in config['components'] for name in ('tunnel', 'relay')):
         raise ControlError('ambiguous_remote_configuration')

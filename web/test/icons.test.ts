@@ -1,8 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { iconDefinition, iconMarkup, remoteHostIcon, type IconName } from "../src/lib/icons.js"
+import { iconDefinition, iconMarkup, type IconName } from "../src/lib/icons.js"
 import { mapNodes } from "../src/lib/topology-layout.js"
-import { mountSetup } from "../src/scripts/features/setup.js"
 import { startSystemStatus } from "../src/scripts/system.js"
 import { readContract } from "./contracts.js"
 import { isSystemStatus } from "../src/lib/system.js"
@@ -16,7 +15,7 @@ test("every architecture component has a real SVG and branded components use ide
   for (const [id, icon] of [["vscode", "vscode"], ["desktop", "opencode"], ["openchamber", "openchamber"], ["opencode", "opencode"]]) {
     assert.equal(mapNodes.find((node) => node.id === id)?.icon, icon)
   }
-  for (const name of ["github", "vscode", "openai", "opencode", "openchamber"] as const) {
+  for (const name of ["vscode", "openai", "opencode", "openchamber"] as const) {
     assert.equal(iconDefinition(name).brand, true)
     assert.match(iconMarkup(name), /stroke="none"/)
   }
@@ -29,10 +28,6 @@ test("SVG icons retain intrinsic geometry and decorative accessibility attribute
   assert.match(iconMarkup("play", 17), /width="17" height="17"/)
   assert.match(iconMarkup("chevron"), /aria-hidden="true" focusable="false"/)
   assert.throws(() => iconMarkup("play", NaN), /Invalid icon size/)
-  assert.equal(remoteHostIcon({ id: "codespaces", label: "My host" }), "github")
-  assert.equal(remoteHostIcon({ id: "configured", label: "GitHub Codespace" }), "github")
-  assert.equal(remoteHostIcon({ id: "ssh", label: "Linux VPS" }), "system")
-  assert.equal(remoteHostIcon(undefined), "system")
 })
 
 test("OpenChamber uses the official favicon geometry without a runtime asset reference", () => {
@@ -70,7 +65,7 @@ test("dashboard icon controls use SVG instead of text glyphs on all routes", asy
   }
 })
 
-test("controls initialize and poll status while updating remote host icons", async () => {
+test("controls use the same computer icon before and after provider status loads", async () => {
   const page = openPage("controls")
   let app: ReturnType<typeof startSystemStatus> | undefined
   try {
@@ -80,48 +75,20 @@ test("controls initialize and poll status while updating remote host icons", asy
     app = startSystemStatus(page.document, { autoStart: false })
     const cardIcon = page.document.querySelector<HTMLElement>('[data-component-id="remote"] .component-icon')!
     const mapIcon = page.document.querySelector<HTMLElement>("#map-remote-host [data-remote-host-icon]")!
-    assert.equal(cardIcon.dataset.icon, "system", "initial render works without supervisor data")
-    assert.equal(mapIcon.dataset.icon, "system")
-    for (const [remote, name] of [
-      [{ id: "codespaces", label: "GitHub Codespace" }, "github"],
-      [{ id: "ssh", label: "Linux VPS" }, "system"],
-    ] as const) {
+    const cardMarkup = cardIcon.innerHTML
+    const mapMarkup = mapIcon.innerHTML
+    assert.equal(cardIcon.querySelectorAll("svg rect").length, 2)
+    assert.equal(mapIcon.querySelectorAll("svg rect").length, 2)
+    for (const remote of [
+      { id: "custom", label: "My computer" },
+      { id: "ssh", label: "Linux VPS" },
+    ]) {
       Object.assign(system.remote, remote)
       await app.refresh()
       assert.notEqual(page.document.getElementById("control-connection")!.textContent, "Checking…")
       assert.equal(page.document.getElementById("architecture-data-state")!.textContent, "Live supervisor data")
-      assert.equal(cardIcon.dataset.icon, name)
-      assert.equal(mapIcon.dataset.icon, name)
-      assert.ok(cardIcon.querySelector("svg"))
-      assert.ok(mapIcon.querySelector("svg"))
+      assert.equal(cardIcon.innerHTML, cardMarkup)
+      assert.equal(mapIcon.innerHTML, mapMarkup)
     }
   } finally { app?.destroy(); await page.close() }
-})
-
-test("switching setup provider updates GitHub and SSH SVGs, including restored setup", async () => {
-  const page = openPage("controls")
-  try {
-    const root = page.document.getElementById("remote-setup")!
-    const feature = mountSetup(root, () => undefined)
-    const system = readContract("system-v2.json")
-    assert.ok(isSystemStatus(system))
-    const status = { version: 1 as const, required: true, available: true, busy: false, last_error: "", target: null }
-    feature.update(status, system, false)
-    const provider = page.document.getElementById("setup-provider") as HTMLSelectElement
-    const icon = page.document.getElementById("setup-provider-icon")!
-    const expectIcon = (name: IconName) => {
-      const expected = page.document.createElement("span")
-      expected.innerHTML = iconMarkup(name, 16)
-      assert.equal(icon.innerHTML, expected.innerHTML)
-    }
-    expectIcon("terminal")
-    provider.value = "codespaces"
-    page.fire(provider, "change")
-    expectIcon("github")
-    provider.value = "ssh"
-    page.fire(provider, "change")
-    expectIcon("terminal")
-    feature.update({ ...status, target: { provider: "codespaces", target: "example", remote_directory: "~/relay", ssh_port: 22, remote_port: 8787 } }, system, false)
-    expectIcon("github")
-  } finally { await page.close() }
 })

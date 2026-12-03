@@ -124,10 +124,10 @@ func TestRemoteProviderStatusAndMetadataFiltering(t *testing.T) {
 		managed                   bool
 	}{
 		{"custom", `{"version":2,"managed":true,"components":[],"remote":{"id":"custom_host","label":"My VPS","host_state":"unknown","capabilities":["relay.ensure"],"command":["private-command"],"config_file":"private-path"}}`, "custom_host", "unknown", true},
-		{"old-version", `{"version":1,"managed":true,"components":[],"codespace_state":"Shutdown"}`, "configured", "unknown", false},
+		{"old-version", `{"version":1,"managed":true,"components":[],"private_remote_state":"PoweredOff"}`, "configured", "unknown", false},
 		{"unknown-capability", `{"version":2,"managed":true,"components":[],"remote":{"id":"custom_host","label":"VPS","host_state":"running","capabilities":["execute"]}}`, "configured", "unknown", false},
 		{"duplicate-capability", `{"version":2,"managed":true,"components":[],"remote":{"id":"custom_host","label":"VPS","host_state":"running","capabilities":["host.wake","host.wake"]}}`, "configured", "unknown", false},
-		{"vendor-state", `{"version":2,"managed":true,"components":[],"remote":{"id":"custom_host","label":"VPS","host_state":"Available","capabilities":[]}}`, "configured", "unknown", false},
+		{"vendor-state", `{"version":2,"managed":true,"components":[],"remote":{"id":"custom_host","label":"VPS","host_state":"PoweredOn","capabilities":[]}}`, "configured", "unknown", false},
 		{"bad-label", `{"version":2,"managed":true,"components":[],"remote":{"id":"custom_host","label":"VPS\nprivate","host_state":"running","capabilities":[]}}`, "configured", "unknown", false},
 		{"future-version", `{"version":3,"managed":true,"components":[]}`, "configured", "unknown", false},
 	} {
@@ -164,7 +164,7 @@ func TestRemoteProviderStatusAndMetadataFiltering(t *testing.T) {
 			if state.Managed != tc.managed || state.Remote.ID != tc.id || state.Remote.HostState != tc.state {
 				t.Fatalf("unexpected remote status: %s", w.Body)
 			}
-			for _, secret := range []string{"private-command", "private-path", "private-token", "codespace_state"} {
+			for _, secret := range []string{"private-command", "private-path", "private-token", "private_remote_state"} {
 				if strings.Contains(w.Body.String(), secret) {
 					t.Fatalf("private or unsupported field leaked: %s", w.Body)
 				}

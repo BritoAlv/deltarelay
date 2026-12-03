@@ -8,9 +8,6 @@ their accompanying text or control labels provide the accessible name.
 
 ## Brand marks
 
-- GitHub: [Simple Icons](https://github.com/simple-icons/simple-icons/blob/develop/icons/github.svg)
-  (CC0), used for GitHub Codespaces in setup and for remote hosts identified as
-  GitHub/Codespaces by supervisor metadata. Unknown/SSH hosts retain a server icon.
 - VS Code: [Devicon's plain VS Code SVG](https://github.com/devicons/devicon/blob/master/icons/vscode/vscode-plain.svg)
   (MIT), used for the VS Code editor component.
 - OpenCode and OpenAI: the existing provider identity SVGs in

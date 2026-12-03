@@ -84,11 +84,10 @@ def argv(value, absolute=False):
             (not absolute or Path(value[0]).is_absolute()))
 
 
-def environment(overrides=None, allow_gh=False):
-    keep = {'GH_TOKEN', 'GITHUB_TOKEN'} if allow_gh else set()
+def environment(overrides=None, *, pass_env=()):
     result = {k: v for k, v in os.environ.items()
-              if k in keep or (not k.startswith('OPENCODE_') and
-                               not any(word in k.upper() for word in ('TOKEN', 'SECRET', 'PASSWORD', 'API_KEY')))}
+              if k in pass_env or (not k.startswith('OPENCODE_') and
+                                   not any(word in k.upper() for word in ('TOKEN', 'SECRET', 'PASSWORD', 'API_KEY')))}
     result.update(overrides or {})
     return result
 
@@ -118,7 +117,7 @@ def _terminate(child, group=True):
             break
 
 
-def run_command(command, timeout=30, env=None, input=None, cancel=None, limit=262144, allow_gh=True,
+def run_command(command, timeout=30, env=None, input=None, cancel=None, limit=262144,
                 cleanup_group=False, new_session=True, exact_env=False, trace=None, trace_children=False):
     """Bound memory while reading stdout, and enforce a deadline on the entire group."""
     if cancel is not None and cancel.is_set():
@@ -135,7 +134,7 @@ def run_command(command, timeout=30, env=None, input=None, cancel=None, limit=26
 
     started = time.monotonic()
     emit('command', f'$ {shlex.join(command)}\ncwd={os.getcwd()} timeout={timeout}s stdin_bytes={len(input or b"")} (stdin content not logged)')
-    child_env = dict(env if exact_env else environment(env, allow_gh=allow_gh))
+    child_env = dict(env if exact_env else environment(env))
     child_env.pop(TRACE_FD, None)
     diagnostic_read = diagnostic_write = None
     if trace_children and trace is not None:
@@ -345,7 +344,7 @@ class ExecutableProvider:
         path = Path(spec['config_file'])
         # Resolve parent pointers once, but retain O_NOFOLLOW on the actual file.
         # A profile switch must not redirect an in-flight stop or its status polls
-        # to another Codespace.
+        # to another remote computer.
         self.config_file = path.parent.resolve() / path.name
 
     def call(self, method, params=None):
@@ -365,7 +364,7 @@ class ExecutableProvider:
         try:
             output = run_command(self.spec['command'], timeout=min(REQUIRED_TIMEOUTS.get(method, 5), self.spec.get('timeout_seconds', 180)) if method in REQUIRED else self.spec.get('timeout_seconds', 180),
                                  env=env, input=json.dumps(request).encode(), cancel=self.cancel, limit=MAX_BYTES,
-                                 allow_gh=False, cleanup_group=True, exact_env=True,
+                                 cleanup_group=True, exact_env=True,
                                  trace=self.trace, trace_children=True)
         except ProviderError as error:
             raise ProviderError({'command_timeout': 'provider_timeout', 'command_failed': 'provider_failed',

@@ -19,11 +19,10 @@ or `PATH` lookup. See [OpenChamber + DeltaRelay](OPENCHAMBER.md) and
 
 Remote hosting is extensible through the versioned, language-independent
 [remote-host provider contract](REMOTE_PROVIDERS.md). The bundled SSH, direct
-HTTPS, and Codespaces providers manage existing deployments only. The dashboard
-uses provider capabilities, not a hardcoded hosting vendor, for power controls.
-For first-time installation on a selected SSH host/Codespace, the separate,
-explicit [dashboard setup flow](REMOTE_SETUP.md) builds and installs the relay;
-normal provider recovery still never initializes a store.
+HTTPS providers connect to existing deployments. The dashboard shows remote
+power controls when the provider supports those actions. For first-time
+installation over SSH, the [dashboard setup flow](REMOTE_SETUP.md) builds and
+installs the relay after confirmation. Normal recovery uses the existing store.
 
 ## Configure an existing remote host
 
@@ -52,11 +51,6 @@ local onboarding configuration and exposes the confirmed remote-setup form, not
 automatic remote recovery. Existing configuration is never overwritten.
 Set the dashboard address in that file; the example uses port 8790.
 
-Codespaces use the bundled `deploy/providers/codespaces.py` plugin, just like
-SSH and HTTPS deployments. Its private provider file accepts an optional
-absolute `github_cli` path. Use a current GitHub CLI; the launcher never
-downloads or upgrades it. The provider supplies the foreground tunnel command.
-
 The controller adopts verified existing gateway, tunnel, and frontend processes.
 It does not automatically replace running services to apply code changes.
 Upgrade the relay, gateway, plugin, supervisor, and dashboard together, retaining
@@ -64,7 +58,7 @@ the existing identity pins, cache, replay journal, and response mailbox. Only
 one manager should own each deployment's services; unknown port owners are never
 killed or replaced. Controls do not depend on the gateway's `/dashboard` route.
 
-## Regular SSH or HTTPS VPS
+## SSH or HTTPS on a remote computer
 
 First complete [SETUP.md](SETUP.md), including SSH host trust and a working
 gateway. Its `--state-dir` must contain the existing `relay-state.json` identity

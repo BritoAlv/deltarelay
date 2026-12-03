@@ -195,9 +195,10 @@ export function countdown(deadline: string, now = Date.now()): string {
 export function controlError(code: string): string {
   const messages: Record<string, string> = {
     controls_not_configured: "Controls are not configured. Start with startup.sh, or configure a private supervisor socket.",
-    setup_required: "Set up your remote host using the setup form on System controls. Recovery never initializes a new relay store.",
+    setup_required: "Set up your remote computer using the setup form on System controls. Recovery never initializes a new relay store.",
     setup_not_available: "First-time setup is not available for this configured deployment. Existing credentials and relay data were not changed.",
-    invalid_setup_request: "Check the host, remote directory, and port numbers for the selected host type.",
+    invalid_setup_request: "Check the SSH address, remote directory, and port numbers.",
+    setup_provider_unsupported: "An interrupted setup used an adapter that is no longer bundled. Its destination and relay identity are saved. Use a compatible provider configuration for that deployment.",
     setup_target_locked: "An interrupted setup already selected a destination. Resume that same destination; no credentials or identity will be replaced.",
     setup_configuration_changed: "Private configuration changed during setup. Your changes were preserved. Review the system map and the configuration before resuming.",
     identity_already_configured: "A saved relay identity already exists. Use its existing deployment configuration; setup will not overwrite the pin.",

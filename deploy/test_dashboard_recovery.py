@@ -14,52 +14,50 @@ import urllib.error
 import urllib.request
 from unittest.mock import patch
 
+from remote_provider import CAPABILITIES
 from supervision.control import Handler, Server
 from supervision.supervisor import Supervisor
+from test_support import EXTERNAL_PROVIDER
 
 
-FAKE_GH = '''import asyncio, json, sys, time
+FAKE_TUNNEL = '''import asyncio, sys, time
 from pathlib import Path
-config = json.loads(Path(__file__).with_suffix('.json').read_text())
-args = sys.argv[1:]
-with open(config['log'], 'a') as log: log.write(json.dumps(args) + '\\n')
-state = Path(config['state'])
-if args[0] == 'api':
-    method = args[args.index('--method') + 1]
-    if method == 'GET': print(json.dumps({'state': state.read_text()}))
-    elif method == 'POST': state.write_text('Shutdown' if args[3].endswith('/stop') else 'Available')
-elif args[:3] == ['codespace', 'ports', 'forward']:
-    assert state.read_text() == 'Available', 'forwarding must not implicitly wake the host'
-    remote, local = map(int, args[3].split(':'))
-    assert remote == config['remote_port'], 'gh expects remote:local, not local:remote'
-    time.sleep(0.2)
-    async def pump(reader, writer):
-        try:
-            while data := await reader.read(65536):
-                writer.write(data)
-                await writer.drain()
-        finally:
-            writer.close()
-    async def accept(reader, writer):
-        try:
-            source, destination = await asyncio.open_connection('127.0.0.1', remote)
-        except OSError:
-            writer.close()
-            return
-        tasks = [asyncio.create_task(pump(reader, destination)), asyncio.create_task(pump(source, writer))]
-        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-        for task in tasks: task.cancel()
-    async def main():
-        server = await asyncio.start_server(accept, '127.0.0.1', local)
-        async with server: await server.serve_forever()
-    asyncio.run(main())
-else:
-    raise SystemExit('SSH recovery must not run before trying the existing relay through its tunnel')
+state, log, remote, local = sys.argv[1:]
+assert Path(state).read_text() == 'running', 'forwarding must not implicitly wake the host'
+with open(log, 'a') as file:
+    file.write('tunnel\\n')
+time.sleep(0.2)
+
+async def pump(reader, writer):
+    try:
+        while data := await reader.read(65536):
+            writer.write(data)
+            await writer.drain()
+    finally:
+        writer.close()
+
+async def accept(reader, writer):
+    try:
+        source, destination = await asyncio.open_connection('127.0.0.1', int(remote))
+    except OSError:
+        writer.close()
+        return
+    tasks = [asyncio.create_task(pump(reader, destination)), asyncio.create_task(pump(source, writer))]
+    _, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    for task in pending:
+        task.cancel()
+
+async def main():
+    server = await asyncio.start_server(accept, '127.0.0.1', int(local))
+    async with server:
+        await server.serve_forever()
+
+asyncio.run(main())
 '''
 
 
 @unittest.skipUnless(os.environ.get('DELTARELAY_RECOVERY_TEST_BINARY'),
-                     'set DELTARELAY_RECOVERY_TEST_BINARY for dashboard-to-Codespaces lifecycle tests')
+                     'set DELTARELAY_RECOVERY_TEST_BINARY for the dashboard-to-provider lifecycle test')
 class DashboardRecoveryTest(unittest.TestCase):
     def test_dashboard_stop_wake_and_recover_complete_the_connection_with_background_recovery_off(self):
         binary = str(Path(os.environ['DELTARELAY_RECOVERY_TEST_BINARY']).resolve())
@@ -111,27 +109,31 @@ class DashboardRecoveryTest(unittest.TestCase):
                     self.fail('fixture relay did not start')
                 time.sleep(0.05)
         pin = private('relay-state.json', json.dumps(identity))
-        cli = private('fake-gh', '#!' + sys.executable + '\n' + FAKE_GH)
-        cli.chmod(0o700)
-        state = private('host.state', 'Shutdown')
-        commands = root / 'commands.jsonl'
-        private('fake-gh.json', json.dumps({'state': str(state), 'log': str(commands), 'remote_port': relay_port}))
-        provider = private('codespaces.json', json.dumps({
-            'name': 'fixture-codespace', 'remote_directory': '~/existing-relay',
-            'relay_url': f'http://127.0.0.1:{tunnel_port}', 'remote_port': relay_port, 'github_cli': str(cli),
+        state = private('host.state', 'stopped')
+        commands = root / 'operations'
+        plugin = private('provider.py', EXTERNAL_PROVIDER)
+        tunnel = private('tunnel.py', FAKE_TUNNEL)
+        relay_url = f'http://127.0.0.1:{tunnel_port}'
+        provider = private('provider.json', json.dumps({
+            'relay_url': relay_url, 'state_file': str(state), 'log': str(commands),
+            'capabilities': list(CAPABILITIES),
+            'connection': {'relay_url': relay_url, 'tunnel': {
+                'command': [sys.executable, '-B', str(tunnel), str(state), str(commands),
+                            str(relay_port), str(tunnel_port)],
+                'port': tunnel_port,
+            }},
         }))
         origin = f'http://127.0.0.1:{dashboard_port}'
         gateway_url = f'http://127.0.0.1:{gateway_port}'
         control_socket = root / 'control/supervisor.sock'
         subject = Supervisor({
-            'version': 1, 'profile': str(root), 'relay_url': f'http://127.0.0.1:{tunnel_port}',
+            'version': 1, 'profile': str(root), 'relay_url': relay_url,
             'gateway_url': gateway_url, 'relay_token_file': str(relay_token),
             'local_token_file': str(local_token), 'relay_state_file': str(pin),
-            'remote': {'command': [sys.executable, '-B', str(Path(__file__).resolve().parent / 'providers/codespaces.py')],
-                       'config_file': str(provider)},
+            'remote': {'command': [sys.executable, '-B', str(plugin)], 'config_file': str(provider)},
             'components': {
                 'gateway': {'command': [binary, 'gateway', '--listen', f'127.0.0.1:{gateway_port}',
-                                        '--server', f'http://127.0.0.1:{tunnel_port}', '--token-file', str(relay_token),
+                                         '--server', relay_url, '--token-file', str(relay_token),
                                         '--local-token-file', str(local_token), '--upstreams', str(upstreams),
                                         '--state-dir', str(root)],
                             'pid_file': str(root / 'gateway.pid'), 'port': gateway_port},
@@ -194,7 +196,7 @@ class DashboardRecoveryTest(unittest.TestCase):
             initial = wait_status(lambda status: status['remote']['host_state'] == 'stopped')
             self.assertEqual(initial['relay_state'], 'unreachable')
             self.assertEqual(action('remote', 'wake', confirmed=False)[0], 409)
-            self.assertEqual(state.read_text(), 'Shutdown')
+            self.assertEqual(state.read_text(), 'stopped')
             gateway_pid = subject.processes.children['gateway'].pid
             for cycle in range(2):
                 self.assertEqual(action('remote', 'wake'), (202, {'accepted': True}))
@@ -221,8 +223,9 @@ class DashboardRecoveryTest(unittest.TestCase):
                     self.assertIsNone(subject.processes.children['dashboard'].poll())
             for path, value in saved.items():
                 self.assertEqual(path.read_bytes(), value)
-            calls = [json.loads(line) for line in commands.read_text().splitlines()]
-            self.assertEqual(sum(call[:3] == ['api', '--method', 'POST'] and call[3].endswith('/start') for call in calls), 2)
-            self.assertFalse(any(call[:2] == ['codespace', 'ssh'] for call in calls))
-            self.assertEqual(sum(call[:3] == ['codespace', 'ports', 'forward'] for call in calls), 2)
+            calls = commands.read_text().splitlines()
+            self.assertEqual(calls.count('host.wake'), 2)
+            self.assertEqual(calls.count('tunnel'), 2)
+            self.assertNotIn('relay.ensure', calls)
+            self.assertNotIn('relay.restart', calls)
             server.shutdown()

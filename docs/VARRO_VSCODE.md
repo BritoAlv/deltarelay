@@ -64,13 +64,14 @@ explicit ports, `autoStart: false`, and `autoUpdate: false`.
 
 Do not restart a service with active Desktop/TUI sessions just to pin a port.
 The gate follows dynamic ports/passwords in the profile registration. If you
-want a fixed upstream port, schedule a maintenance window first:
+want a fixed upstream port, schedule a maintenance window first. Run these
+commands with the same environment as your existing OpenCode service:
 
 ```sh
-.runtime/codespace-test/profile-opencode.sh service get port
-.runtime/codespace-test/profile-opencode.sh service set port 4096
-.runtime/codespace-test/profile-opencode.sh service restart
-.runtime/codespace-test/profile-opencode.sh service status
+opencode service get port
+opencode service set port 4096
+opencode service restart
+opencode service status
 ```
 
 Before interactive gate acceptance, verify Varro can attach directly. Temporarily
@@ -81,8 +82,8 @@ VS Code first (a reused process may retain its old extension-host environment):
 ```sh
 OPENCODE_SERVER_USERNAME=opencode \
 OPENCODE_SERVER_PASSWORD="$(jq -r .password \
-  .runtime/codespace-test/profile/state/opencode/service.json)" \
-  code --profile DeltaRelay /home/alvaro/proyectos/deltarelay
+  /path/to/opencode/service.json)" \
+  code --profile DeltaRelay /path/to/workspace
 ```
 
 Confirm the same workspace sessions/providers, a relayed prompt, and native
@@ -171,10 +172,10 @@ stop one before starting the other, or choose a different listen port/`gate_url`
 go build -o bin/deltarelay ./cmd/deltarelay
 ./bin/deltarelay gate \
   --listen 127.0.0.1:18789 \
-  --service-file .runtime/codespace-test/profile/state/opencode/service.json \
+  --service-file /path/to/opencode/service.json \
   --gateway http://127.0.0.1:18788 \
-  --local-token-file .runtime/codespace-test/local.token \
-  --workspace-directory /home/alvaro/proyectos/deltarelay \
+  --local-token-file /path/to/deltarelay/local.token \
+  --workspace-directory /path/to/workspace \
   --health-cache 2s
 ```
 
@@ -211,18 +212,13 @@ never expose them publicly.
 Install the downloaded VSIX in a dedicated VS Code profile:
 
 ```sh
-code --profile DeltaRelay --new-window /home/alvaro/proyectos/deltarelay
+code --profile DeltaRelay --new-window /path/to/workspace
 code --profile DeltaRelay --install-extension /path/to/varro.vsix
 ```
 
 The first command creates the profile if needed. VS Code uses
 `$XDG_CONFIG_HOME/Code` when `XDG_CONFIG_HOME` is set. Use the same environment
 when installing and launching, or explicitly supply `--user-data-dir` to both.
-
-In the local setup prepared here, the dedicated profile lives under
-`.runtime/codespace-test/profile/config/Code`, not the normal desktop VS Code
-configuration. Launch it with `sh .runtime/codespace-test/start-varro.sh`.
-That editor-only launcher does not start the gate or any backend process.
 
 Some downloads are named `Microsoft.VisualStudio.Services.VSIXPackage`; copy
 that ZIP-format package to a `.vsix` filename before using the CLI installer.
@@ -282,8 +278,8 @@ instead, use:
 
 ```json
 "vscode": {
-  "open_command": ["/usr/bin/code", "--profile", "DeltaRelay", "/home/alvaro/proyectos/deltarelay"],
-  "env": {"XDG_CONFIG_HOME": "/home/alvaro/proyectos/deltarelay/.runtime/codespace-test/profile/config"}
+  "open_command": ["/usr/bin/code", "--profile", "DeltaRelay", "/path/to/workspace"],
+  "env": {"XDG_CONFIG_HOME": "/path/to/local/profile/config"}
 }
 ```
 
@@ -382,7 +378,7 @@ Desktop/TUI backend**):
    session identity and history remain the same.
 
 Inspect `profile-opencode.sh service status`, process listings, and
-`.runtime/codespace-test/control/gateway.log` before/after. UI prompt visibility,
+the configured local profile's `control/gateway.log` before and after. UI prompt visibility,
 native diffs, and same-session continuity need actual editor acceptance, not
 just HTTP tests. Automated fixtures exercise failures without stopping services.
 

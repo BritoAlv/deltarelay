@@ -5,7 +5,7 @@ import UsagePanel from "./UsagePanel.astro"
 const pageSizes = [8, 25, 50, 100]
 const columns = [
   { key: "session", label: "Session", sortLabel: "session", filterLabel: "session", number: false, filterable: true },
-  { key: "host", label: "Remote codespace host", sortLabel: "remote codespace host", filterLabel: "remote host", number: false, filterable: true },
+  { key: "host", label: "Remote computer", sortLabel: "remote computer", filterLabel: "remote host", number: false, filterable: true },
   { key: "state", label: "State", sortLabel: "state", filterLabel: "state", number: false, filterable: true },
   { key: "key", label: "Credential label", sortLabel: "credential label", filterLabel: "credential label", number: false, filterable: true },
   { key: "requests", label: "Requests", sortLabel: "requests", filterLabel: "requests", number: true, filterable: true },
@@ -51,7 +51,7 @@ const columns = [
     </div>
     <div class="table-scroll" id="session-table-scroll">
       <table>
-        <caption class="sr-only">Retained sessions with the remote codespace host, state, saved credential label, request counts, transfer sizes, upload reduction, locally observed input and output tokens, context size, and last activity. Sortable column headers are available on wide screens; each sortable header also has a column filter. A sort control is available on narrow screens.</caption>
+        <caption class="sr-only">Retained sessions with the remote computer, state, saved credential label, request counts, transfer sizes, upload reduction, locally observed input and output tokens, context size, and last activity. Sortable column headers are available on wide screens; each sortable header also has a column filter. A sort control is available on narrow screens.</caption>
         <thead>
           <tr>
             {columns.map((column) => (

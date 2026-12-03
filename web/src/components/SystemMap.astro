@@ -50,7 +50,7 @@ import { mapBoundaries, mapLayerSegments, mapRegions, mapNodes, mapWidth, mapHei
           {node.note && <span class="map-node-note">{node.note}</span>}
         </button>)}
         {mapRegions.filter((region) => region.id === "remote").map((region) => <button type="button" id="map-remote-host" class="map-remote-host" aria-pressed="false" aria-describedby="map-boundary-remote-description" style={`left:${region.x + 20}px;top:${region.y + 68}px`}>
-          <span class="map-remote-host-name"><span data-remote-host-icon><Icon name="system" size={20} /></span><strong data-remote-host-label>Remote host</strong></span>
+          <span class="map-remote-host-name"><span data-remote-host-icon><Icon name="system" size={20} /></span><strong data-remote-host-label>Remote computer</strong></span>
         </button>)}
       </div>
     </div>

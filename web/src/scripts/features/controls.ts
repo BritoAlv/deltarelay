@@ -1,5 +1,4 @@
 import { connectionState, recoveryStatus, sendControl, shutdownInProgress, shutdownStatus, supportsRemote, type SystemStatus } from "../../lib/system.js"
-import { iconMarkup, remoteHostIcon } from "../../lib/icons.js"
 import { edgeDescription, observationStale, type ComponentAction, type NodeID, type TopologyNode } from "../../lib/topology.js"
 import { architectureEdges, architectureLanes } from "../../lib/topology-flow.js"
 import { edgePath, responsePath, mapBoundaries, storageFlow, transportBoundary } from "../../lib/topology-layout.js"
@@ -58,7 +57,6 @@ export function mountControls({ root, onRefresh, onAction }: ControlsOptions): C
   const buttons = [...root.querySelectorAll<HTMLButtonElement>("[data-node-id]")]
   const remoteHost = requiredById<HTMLButtonElement>(root, "map-remote-host")
   const remoteHostLabel = root.querySelector<HTMLElement>("[data-remote-host-label]")!
-  const remoteHostMark = root.querySelector<HTMLElement>("[data-remote-host-icon]")!
   const setText = (id: string, value: string) => {
     const element = requiredById(root, id)
     if (element.textContent !== value) element.textContent = value
@@ -101,7 +99,7 @@ export function mountControls({ root, onRefresh, onAction }: ControlsOptions): C
     setText("node-inspector-detail", node?.detail ?? "No component state or connectivity will be invented while the supervisor is unavailable.")
     const meta = requiredById(root, "node-inspector-meta")
     const boundary = node?.id === "tunnel" ? transportBoundary(node) : mapBoundaries.find((item) => inspected && item.members.includes(inspected))
-    const boundaryLabel = boundary ? `${boundary.label} · ${boundary.title}` : "HOST · Remote machine (not a process)"
+    const boundaryLabel = boundary ? `${boundary.label} · ${boundary.title}` : "HOST · Remote computer (not a process)"
     meta.innerHTML = node ? `<dt>Boundary</dt><dd>${escape(boundaryLabel)}</dd><dt>Owner</dt><dd>${escape(node.owner.replaceAll("_", " "))}</dd><dt>Desired state</dt><dd>${escape(node.desired)}</dd><dt>Last checked</dt><dd>${escape(node.checked_at ? new Date(node.checked_at).toLocaleTimeString() : "Not independently checked")}</dd>` : ""
     const connections = requiredById(root, "node-connections")
     const related = system?.topology?.edges.filter((edge) => edge.source === inspected || edge.target === inspected) ?? []
@@ -181,9 +179,7 @@ export function mountControls({ root, onRefresh, onAction }: ControlsOptions): C
 
     components.update(system, stale, disabled, canShutdown)
     const remoteNode = topology?.nodes.find((node) => node.id === "remote")
-    const remoteName = remoteHostIcon(system?.remote)
-    remoteHostLabel.textContent = remoteNode?.label ?? "Remote host"
-    if (remoteHostMark.dataset.icon !== remoteName) { remoteHostMark.innerHTML = iconMarkup(remoteName, 20); remoteHostMark.dataset.icon = remoteName }
+    remoteHostLabel.textContent = remoteNode?.label ?? "Remote computer"
     remoteHost.setAttribute("aria-pressed", String(selected === "remote"))
     remoteHost.setAttribute("aria-label", `${remoteHostLabel.textContent} (Host). Highlight connections.`)
     for (const button of buttons) {

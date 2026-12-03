@@ -312,7 +312,7 @@ class Supervisor:
         if self.provider is not None and self.provider.connection is None:
             try:
                 # Capabilities may still be undiscovered after a supervisor
-                # restart. Discover them BEFORE deciding that a gh transport is
+                # restart. Discover them before deciding that the transport is
                 # safe to start; an empty capability list is not proof of safety.
                 self.prepare_provider()
             except ControlError:
@@ -324,7 +324,7 @@ class Supervisor:
             host_state = self.provider_call('status')['host_state']
         except ControlError:
             self.state.set_host_state('unknown')
-            # gh connection commands can implicitly wake compute. A cached
+            # Provider connection commands can implicitly wake compute. A cached
             # running state is not authorization to connect during an outage.
             raise
         self.state.set_host_state(host_state)
@@ -512,7 +512,7 @@ class Supervisor:
         return state
 
     def wait_for_relay(self):
-        # A cold Codespace forward can refuse connections immediately for several
+        # A tunnel to a newly started computer can refuse connections for several
         # seconds before it is usable. Give it a real readiness window, not just
         # five fast failures. Bound both elapsed time and the number of probes.
         deadline = self.clock() + RELAY_READINESS_TIMEOUT

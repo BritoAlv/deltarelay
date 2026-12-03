@@ -24,7 +24,7 @@ class ProfileLayoutTest(unittest.TestCase):
         os.chmod(path, mode)
         state = path / 'state'
         state.mkdir(mode=0o700)
-        (path / 'provider.json').write_text(json.dumps({'name': 'example-codespace'}))
+        (path / 'provider.json').write_text(json.dumps({'host': 'user@remote.example', 'relay_url': 'http://127.0.0.1:18787'}))
         (path / 'relay.token').write_text(token + '\n')
         (state / 'relay-state.json').write_text(json.dumps('b' * 64))
         for item in (path / 'provider.json', path / 'relay.token', state / 'relay-state.json'):
@@ -39,7 +39,7 @@ class ProfileLayoutTest(unittest.TestCase):
         resolved = profiles.resolve_profile(self.project, 'alpha')
         self.assertEqual(resolved['name'], 'alpha')
         self.assertEqual(resolved['state_id'], 'b' * 64)
-        self.assertEqual(resolved['provider']['name'], 'example-codespace')
+        self.assertEqual(resolved['provider']['host'], 'user@remote.example')
 
     def test_names_reject_paths_and_traversal(self):
         for name in ('', '.', '..', 'a/b', '../alpha', 'alpha\n', 'a' * 65):
@@ -51,15 +51,35 @@ class ProfileLayoutTest(unittest.TestCase):
         with self.assertRaisesRegex(ProviderError, '^unsafe_profile_directory$'):
             profiles.resolve_profile(self.project, 'alpha')
 
+    def test_profile_root_must_be_private_before_pointing_to_it(self):
+        self.profile('alpha')
+        self.root.chmod(0o755)
+        with self.assertRaisesRegex(ProviderError, '^unsafe_profile_directory$'):
+            profiles.point_current(self.project, 'alpha')
+        self.assertIsNone(profiles.active_profile(self.project))
+
     def test_current_pointer_is_relative_and_atomically_replaced(self):
         self.profile('alpha')
         self.profile('beta')
         profiles.point_current(self.project, 'alpha')
         self.assertEqual(profiles.active_profile(self.project), 'alpha')
-        self.assertEqual(os.readlink(profiles.current_link(self.project)), 'codespaces/alpha')
+        self.assertEqual(os.readlink(profiles.current_link(self.project)), 'remote-hosts/alpha')
         profiles.point_current(self.project, 'beta')
         self.assertEqual(profiles.active_profile(self.project), 'beta')
-        self.assertEqual(os.readlink(profiles.current_link(self.project)), 'codespaces/beta')
+        self.assertEqual(os.readlink(profiles.current_link(self.project)), 'remote-hosts/beta')
+
+    def test_existing_private_profile_pointer_keeps_its_root_and_name(self):
+        self.profile('alpha')
+        self.profile('beta')
+        previous = self.root.with_name('previous-profile-root')
+        self.root.rename(previous)
+        current = profiles.current_link(self.project)
+        current.symlink_to('previous-profile-root/alpha')
+        self.assertEqual(profiles.profiles_root(self.project), previous)
+        self.assertEqual(profiles.active_profile(self.project), 'alpha')
+        self.assertEqual(profiles.list_profiles(self.project), ['alpha', 'beta'])
+        profiles.point_current(self.project, 'beta')
+        self.assertEqual(os.readlink(current), 'previous-profile-root/beta')
 
     def config(self, name='alpha'):
         current = profiles.current_link(self.project)
@@ -88,7 +108,7 @@ class ProfileLayoutTest(unittest.TestCase):
         with patch.object(profiles, 'stop_local', side_effect=lambda *args: events.append('stop')), \
                 patch.object(profiles, 'point_current', side_effect=lambda *args: events.append('point')), \
                 patch.object(profiles, 'start_local', side_effect=lambda *args: events.append('start')):
-            result = profiles.switch_codespace(self.project, 'alpha', config, report=lambda _: None)
+            result = profiles.switch_profile(self.project, 'alpha', config, report=lambda _: None)
         self.assertEqual(events, ['stop', 'point', 'start'])
         self.assertEqual(result['name'], 'alpha')
 
@@ -98,7 +118,7 @@ class ProfileLayoutTest(unittest.TestCase):
         with patch.object(profiles, 'stop_local') as stop, \
                 patch.object(profiles, 'point_current') as point, \
                 patch.object(profiles, 'start_local') as start:
-            profiles.switch_codespace(self.project, 'alpha', config, restart=False, report=lambda _: None)
+            profiles.switch_profile(self.project, 'alpha', config, restart=False, report=lambda _: None)
         stop.assert_not_called()
         point.assert_called_once()
         start.assert_not_called()
@@ -111,6 +131,19 @@ class ProfileLayoutTest(unittest.TestCase):
         config.write_text(json.dumps(value))
         with patch.object(profiles, 'stop_local') as stop, patch.object(profiles, 'point_current') as point:
             with self.assertRaisesRegex(ProviderError, '^profiles_not_configured$'):
-                profiles.switch_codespace(self.project, 'alpha', config, report=lambda _: None)
+                profiles.switch_profile(self.project, 'alpha', config, report=lambda _: None)
         stop.assert_not_called()
         point.assert_not_called()
+
+    def test_orphaned_tunnel_stop_matches_the_provider_connection_command(self):
+        path = self.config()
+        config = json.loads(path.read_text())
+        pid_file = Path(config['profile']) / 'control/provider-tunnel.pid'
+        pid_file.parent.mkdir()
+        pid_file.touch()
+        command = ['/usr/bin/ssh', '-NT', '-L', '127.0.0.1:18787:127.0.0.1:8787', 'example']
+        with patch.object(profiles, 'ExecutableProvider') as provider, \
+                patch.object(profiles, '_stop_pid_file') as stop:
+            provider.return_value.prepare.return_value = {'tunnel': {'command': command}}
+            profiles._stop_tunnel(config, report=lambda _: None)
+            stop.assert_called_once_with(pid_file, command)

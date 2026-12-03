@@ -72,7 +72,7 @@ class CLITest(unittest.TestCase):
         create.assert_not_called()
         start.assert_not_called()
 
-    @patch.object(cli, 'switch_codespace')
+    @patch.object(cli, 'switch_profile')
     def test_use_switches_profile_and_restarts_services(self, switch):
         code, output, errors = self.invoke('use', 'alpha', '--config', '/private/supervisor.json')
         self.assertEqual(code, 0, errors)
@@ -82,13 +82,13 @@ class CLITest(unittest.TestCase):
         self.assertTrue(switch.call_args.kwargs['restart'])
         self.assertIn('Active profile: alpha', output)
 
-    @patch.object(cli, 'switch_codespace')
+    @patch.object(cli, 'switch_profile')
     def test_use_can_update_only_the_pointer(self, switch):
         code, output, errors = self.invoke('use', 'alpha', '--no-start', '--config', '/private/supervisor.json')
         self.assertEqual(code, 0, errors)
         self.assertFalse(switch.call_args.kwargs['restart'])
 
-    @patch.object(cli, 'switch_codespace')
+    @patch.object(cli, 'switch_profile')
     @patch.object(cli, 'active_profile', return_value='beta')
     @patch.object(cli, 'list_profiles', return_value=['alpha', 'beta'])
     def test_use_list_marks_the_active_profile(self, listed, active, switch):
@@ -141,7 +141,7 @@ class CLITest(unittest.TestCase):
         self.assertIn('supervisor is not running', errors)
         self.assertIn('no shutdown was requested', errors)
 
-    @patch.object(cli, 'switch_codespace', side_effect=ProviderError('profiles_not_configured'))
+    @patch.object(cli, 'switch_profile', side_effect=ProviderError('profiles_not_configured'))
     def test_use_reports_safe_switch_errors(self, switch):
         code, output, errors = self.invoke('use', 'alpha', '--config', '/private/supervisor.json')
         self.assertEqual(code, 1)
