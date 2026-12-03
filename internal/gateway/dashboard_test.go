@@ -139,6 +139,34 @@ func TestDashboardShowsRunningRequestsWithoutReadingTheirBodies(t *testing.T) {
 	}
 }
 
+func TestDashboardRecordsUsageFromHeaderlessProviderStream(t *testing.T) {
+	const stream = "event: response.completed\n" +
+		`data: {"type":"response.completed","response":{"model":"mock","usage":{"input_tokens":14,"output_tokens":3}}}` + "\n\n"
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header()["Content-Type"] = nil // Suppress net/http's automatic header.
+		_, _ = io.WriteString(w, stream)
+	}))
+	defer provider.Close()
+	f := newFixture(t, provider, 0)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	response := proxyRequest(t, ctx, f.gateway.URL, provider.URL+"/v1/responses", "headerless-usage-request-0001", []byte(`{"model":"mock","stream":true}`))
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil || response.StatusCode != http.StatusOK || response.Header.Get("Content-Type") != "" || string(body) != stream {
+		t.Fatalf("provider stream changed: status %d, content type %q, body %q, error %v", response.StatusCode, response.Header.Get("Content-Type"), body, err)
+	}
+
+	requests := readDashboard(t, f.gateway.URL).History.RecentRequests
+	if len(requests) != 1 {
+		t.Fatalf("expected one dashboard request, got %d", len(requests))
+	}
+	m := requests[0].Usage
+	if m == nil || m.State != "complete" || m.InputTokens == nil || *m.InputTokens != 14 || m.OutputTokens == nil || *m.OutputTokens != 3 {
+		t.Fatalf("dashboard usage: %+v", m)
+	}
+}
+
 func TestDashboardGatewayEndpointRequiresTokenAndRejectsBrowserOrigins(t *testing.T) {
 	provider := httptest.NewServer(http.NotFoundHandler())
 	defer provider.Close()

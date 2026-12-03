@@ -60,6 +60,43 @@ data: {"type":"message_stop"}
 	}
 }
 
+func TestHeaderlessOpenAIEventStream(t *testing.T) {
+	const event = `{"type":"response.completed","response":{"usage":{"input_tokens":4,"output_tokens":2}}}`
+	m := observe(t, "", "\ufeff: keepalive\r\n\r\nevent: response.completed\r\ndata: "+event+"\r\n\r\n", false)
+	if m.State != "complete" || m.Source != "openai.responses" || m.TotalTokens == nil || *m.TotalTokens != 6 {
+		t.Fatalf("headerless fragmented stream: %+v", m)
+	}
+
+	// The first read can contain a complete event longer than the format probe.
+	o := ObserveResponse(Measurement{Version: 1, State: "unavailable", Reason: "usage_not_reported"}, "", "identity", time.Now())
+	_, _ = o.Write([]byte("data: " + strings.Repeat(" ", 32<<10) + event + "\n\n"))
+	m = o.Finish(true)
+	if m.State != "complete" || m.TotalTokens == nil || *m.TotalTokens != 6 {
+		t.Fatalf("headerless stream with a large first read: %+v", m)
+	}
+}
+
+func TestHeaderlessStreamProbeLeavesUnsupportedResponsesUnmeasured(t *testing.T) {
+	const event = "data: {\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":3}}\n\ndata: [DONE]\n\n"
+	for _, tt := range []struct {
+		name, contentType, encoding, prelude, reason string
+	}{
+		{name: "unrecognized opening line", prelude: "plain text\n\n", reason: "unsupported_response_format"},
+		{name: "beyond probe limit", prelude: ":" + strings.Repeat("x", 8<<10) + "\n\n", reason: "unsupported_response_format"},
+		{name: "explicit format", contentType: "text/plain", reason: "unsupported_response_format"},
+		{name: "encoded", encoding: "gzip", reason: "unsupported_response_encoding"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			o := ObserveResponse(Measurement{Version: 1, State: "unavailable", Reason: "usage_not_reported"}, tt.contentType, tt.encoding, time.Now())
+			_, _ = o.Write([]byte(tt.prelude + event))
+			m := o.Finish(true)
+			if m.State != "unavailable" || m.Reason != tt.reason || m.InputTokens != nil || m.OutputTokens != nil {
+				t.Fatalf("unexpected usage: %+v", m)
+			}
+		})
+	}
+}
+
 func TestPartialMalformedOversizedAndEncoded(t *testing.T) {
 	m := observe(t, "text/event-stream", "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":12}}}\n\n", false)
 	if m.State != "partial" || *m.InputTokens != 12 || m.OutputTokens != nil {

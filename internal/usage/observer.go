@@ -10,6 +10,7 @@ import (
 
 const maxRequestMetadata = 8 << 20
 const maxResponseEvent = 1 << 20
+const maxStreamProbe = 4 << 10
 
 // RequestReader observes the already-decoded local request. Its bounded,
 // temporary buffer is released after metadata extraction, even without capture.
@@ -61,28 +62,33 @@ type ResponseObserver struct {
 	stream, supported, terminal, overflow bool
 	lineBytes                             int
 	buffer, event                         []byte
+	streamProbe                           []byte // Non-nil while identifying a headerless stream.
 	started                               time.Time
 	anthropicInput                        *int64
 }
 
 func ObserveResponse(metadata Measurement, contentType, encoding string, started time.Time) *ResponseObserver {
 	o := &ResponseObserver{m: metadata, started: started}
-	o.stream = strings.HasPrefix(strings.ToLower(contentType), "text/event-stream")
-	o.supported = o.stream || strings.Contains(strings.ToLower(contentType), "json")
 	if encoding != "" && encoding != "identity" {
-		o.supported = false
 		o.m.Reason = "unsupported_response_encoding"
+		return o
 	}
-	if !o.supported && o.m.Reason == "usage_not_reported" {
-		o.m.Reason = "unsupported_response_format"
+	contentType = strings.ToLower(strings.TrimSpace(contentType))
+	o.stream = strings.HasPrefix(contentType, "text/event-stream")
+	o.supported = o.stream || strings.Contains(contentType, "json")
+	if contentType == "" {
+		o.streamProbe = []byte{}
 	}
 	return o
 }
 
 func (o *ResponseObserver) Write(p []byte) (int, error) {
-	size := len(p)
 	if o.m.FirstResponseMS == nil && len(p) > 0 {
 		o.m.FirstResponseMS = Number(max(0, time.Since(o.started).Milliseconds()))
+	}
+	if o.streamProbe != nil {
+		o.probeStream(p)
+		return len(p), nil
 	}
 	if !o.supported {
 		return len(p), nil
@@ -97,6 +103,34 @@ func (o *ResponseObserver) Write(p []byte) (int, error) {
 		}
 		return len(p), nil
 	}
+	o.readStream(p)
+	return len(p), nil
+}
+
+func (o *ResponseObserver) probeStream(p []byte) {
+	n := min(len(p), maxStreamProbe-len(o.streamProbe))
+	o.streamProbe = append(o.streamProbe, p[:n]...)
+	prefix := bytes.TrimPrefix(o.streamProbe, []byte("\ufeff"))
+	for line := range bytes.Lines(prefix) {
+		switch {
+		case bytes.HasPrefix(line, []byte("event:")), bytes.HasPrefix(line, []byte("data:")):
+			o.stream, o.supported = true, true
+			o.streamProbe = nil
+			o.readStream(prefix)
+			o.readStream(p[n:])
+			return
+		case len(bytes.TrimRight(line, "\r\n")) == 0, bytes.HasPrefix(line, []byte(":")),
+			bytes.HasPrefix(line, []byte("id:")), bytes.HasPrefix(line, []byte("retry:")):
+			continue
+		}
+		break
+	}
+	if len(o.streamProbe) == maxStreamProbe {
+		o.streamProbe = nil
+	}
+}
+
+func (o *ResponseObserver) readStream(p []byte) {
 	// Consume line fragments, including CRLF and events spanning transport reads.
 	for len(p) > 0 {
 		i := bytes.IndexByte(p, '\n')
@@ -108,7 +142,6 @@ func (o *ResponseObserver) Write(p []byte) (int, error) {
 		o.line()
 		p = p[i+1:]
 	}
-	return size, nil
 }
 
 func (o *ResponseObserver) lineFragment(p []byte) {
@@ -263,6 +296,8 @@ func (o *ResponseObserver) Finish(eof bool) Measurement {
 				o.consume(o.event)
 			}
 		}
+	} else if o.m.Reason == "usage_not_reported" {
+		o.m.Reason = "unsupported_response_format"
 	}
 	if o.m.InputTokens != nil || o.m.OutputTokens != nil {
 		o.m.State, o.m.Reason = "partial", "incomplete_usage"
@@ -273,6 +308,6 @@ func (o *ResponseObserver) Finish(eof bool) Measurement {
 			o.m.TotalTokens = Number(*o.m.InputTokens + *o.m.OutputTokens)
 		}
 	}
-	o.buffer, o.event = nil, nil
+	o.buffer, o.event, o.streamProbe = nil, nil, nil
 	return o.m
 }
