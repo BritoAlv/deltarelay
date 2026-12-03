@@ -3209,13 +3209,16 @@ test("Varro in VS Code opens only from its card with one protected request and n
   status.topology!.nodes.find((node) => node.id === "vscode")!.actions = ["open"]
   status.topology!.intent.system = "stopped"
   const actions: Record<string, unknown>[] = []
-  let release: (response: Response) => void = () => undefined
-  const held = new Promise<Response>((resolve) => { release = resolve })
+  let releaseLaunch!: (response: Response) => void
+  let releaseStatus!: (response: Response) => void
+  const launch = new Promise<Response>((resolve) => { releaseLaunch = resolve })
+  const statusRead = new Promise<Response>((resolve) => { releaseStatus = resolve })
+  let holdStatus = false
   page.setFetch((url, init) => {
-    if (url === "/api/system") return json(status)
+    if (url === "/api/system") return holdStatus ? statusRead : json(status)
     if (url === "/api/system/action") {
       actions.push(JSON.parse(String(init.body)))
-      return held
+      return launch
     }
     throw new Error(`Unexpected URL ${url}`)
   })
@@ -3226,6 +3229,18 @@ test("Varro in VS Code opens only from its card with one protected request and n
   const button = doc.querySelector<HTMLButtonElement>('[data-component-id="vscode"] [data-component-action="open"]')!
   assert.equal(button.textContent, "Open")
   assert.equal(button.disabled, false, "an intentionally stopped stack does not block opening the editor")
+  button.focus()
+  holdStatus = true
+  const poll = system.refresh()
+  const refresh = doc.querySelector<HTMLButtonElement>("#refresh-button")!
+  await new Promise((resolve) => setTimeout(resolve, 320))
+  assert.equal(refresh.getAttribute("aria-busy"), "true")
+  assert.equal(refresh.disabled, false)
+  assert.equal(doc.querySelector<HTMLButtonElement>("#pause-button")!.disabled, false)
+  refresh.click()
+  assert.equal(system.refresh(), poll, "refresh callers join the status read already in progress")
+  assert.equal(page.fetchCalls.filter((call) => call.url === "/api/system").length, 2)
+  assert.equal(doc.activeElement, button)
   button.click()
   button.click()
   assert.equal(actions.length, 1, "a second click while the request is pending is ignored")
@@ -3233,13 +3248,61 @@ test("Varro in VS Code opens only from its card with one protected request and n
   assert.match(String(action.request_id), /^[a-f0-9]{32}$/)
   delete action.request_id
   assert.deepEqual(action, { component: "vscode", action: "open", confirmed: false })
-  assert.equal(doc.querySelector<HTMLButtonElement>('[data-component-id="vscode"] [data-component-action="open"]')!.disabled, true)
-  release(json({ accepted: true }, 202))
-  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(button.getAttribute("aria-disabled"), "true")
+  assert.equal(doc.activeElement, button, "pending editor launch retains keyboard focus")
+  assert.equal(doc.querySelector<HTMLButtonElement>("#start-system")!.disabled, false, "launching the editor does not lock unrelated controls")
+  assert.match(doc.querySelector("#control-notice")?.textContent ?? "", /Opening VS Code/)
+  releaseLaunch(json({ accepted: true }, 202))
+  await waitForText(doc.querySelector("#control-notice"), /Open request sent/, "editor launch")
+  holdStatus = false
+  status.topology!.intent.remote = "stopped"
+  releaseStatus(json(status))
+  await poll
+  assert.equal(doc.querySelector('[data-component-action="open"]'), button, "applying an unrelated status change keeps Open mounted")
+  assert.equal(doc.activeElement, button)
+  assert.equal(refresh.getAttribute("aria-busy"), "false")
+  assert.equal(page.fetchCalls.filter((call) => call.url === "/api/system").length, 3, "the action gets one fresh status read after the pending poll")
   assert.match(doc.querySelector("#control-notice")?.textContent ?? "", /Open request sent\. The supervisor does not observe the editor window/)
   assert.equal(page.fetchCalls.filter((call) => call.url === "/api/system/action").length, 1)
   system.destroy()
   await page.close()
+})
+
+test("an unavailable supervisor preserves the last controls and recovers without replacing Open", async () => {
+  const page = openPage("controls")
+  const status = systemStatus()
+  status.topology!.nodes.find((node) => node.id === "vscode")!.actions = ["open"]
+  let reply: unknown = status
+  page.setFetch((url) => json(url === "/api/system" ? reply : setupStatus()))
+  const system = startSystemStatus(page.document, { autoStart: false })
+  const doc = page.document
+  try {
+    await system.refresh()
+    const button = doc.querySelector<HTMLButtonElement>('[data-component-action="open"]')!
+    const updated = doc.querySelector("#updated-at")!.textContent
+    const details = doc.querySelector<HTMLButtonElement>('[data-component-detail="vscode"]')!
+    details.click()
+    reply = { ...(readContract("system-unmanaged-v2.json") as SystemStatus), error: "supervisor_unavailable" }
+    await system.refresh()
+    assert.equal(doc.querySelector("#connection-label")?.textContent, "Disconnected")
+    assert.equal(doc.querySelector("#updated-at")?.textContent, updated)
+    assert.match(doc.querySelector("#notice")?.textContent ?? "", /Can’t reach the local supervisor.*last known status/)
+    assert.equal(doc.querySelector('[data-component-action="open"]'), button)
+    assert.equal(button.disabled, true)
+    assert.match(button.title, /Requires a connection to the local supervisor/)
+    assert.equal(details.disabled, false)
+    assert.equal(doc.querySelector<HTMLDialogElement>("#node-inspector")!.open, true)
+
+    reply = status
+    await system.refresh()
+    assert.equal(doc.querySelector("#connection-label")?.textContent, "Live")
+    assert.equal(doc.querySelector<HTMLElement>("#notice")!.hidden, true)
+    assert.equal(doc.querySelector('[data-component-action="open"]'), button)
+    assert.equal(button.disabled, false)
+  } finally {
+    system.destroy()
+    await page.close()
+  }
 })
 
 test("stale or unmanaged supervisor status keeps every service control disabled", async () => {

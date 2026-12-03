@@ -117,3 +117,38 @@ test("request pager ignores late responses after session changes and destruction
   await settle()
   assert.equal(changes, 1)
 })
+
+test("paging remains available during a background refresh and wins over its response", async (t) => {
+  const original = globalThis.fetch
+  t.after(() => { globalThis.fetch = original })
+  const snapshot = makeSnapshot()
+  snapshot.requests_paged = true
+  const older = snapshot.history.recent_requests[0]!
+  const newer = snapshot.history.recent_requests[1]!
+  const firstPage = () => Response.json({ requests: [newer], total: 2, next_before: newer.sequence })
+  let releaseBackground!: (response: Response) => void
+  const background = new Promise<Response>((resolve) => { releaseBackground = resolve })
+  const cursors: number[] = []
+  globalThis.fetch = (async (input) => {
+    const url = new URL(String(input), "http://localhost")
+    const before = Number(url.searchParams.get("before"))
+    cursors.push(before)
+    if (cursors.length === 2) return background
+    return before ? Response.json({ requests: [older], total: 2, next_before: 0 }) : firstPage()
+  }) as typeof fetch
+  const pager = createRequestPages(() => undefined)
+  t.after(() => pager.destroy())
+  pager.sync(snapshot, "", "", 1)
+  await settle()
+  const nextSnapshot = { ...snapshot }
+  const current = pager.sync(nextSnapshot, "", "", 1)
+  assert.equal(current.loading, false)
+  assert.equal(current.requests[0]?.sequence, newer.sequence)
+  assert.match(pager.controls(), /data-request-page="older">/)
+  pager.navigate("older")
+  await settle()
+  releaseBackground(firstPage())
+  await settle()
+  assert.deepEqual(cursors, [0, 0, newer.sequence])
+  assert.equal(pager.sync(nextSnapshot, "", "", 1).requests[0]?.sequence, older.sequence)
+})

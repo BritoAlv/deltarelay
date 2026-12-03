@@ -43,7 +43,6 @@ export interface DashboardViewState {
   snapshot: Snapshot | null
   stale: boolean
   paused: boolean
-  busy: boolean
   error: string
   system: SystemObservation | null
   /** Selected remote-host label; empty means all hosts. */

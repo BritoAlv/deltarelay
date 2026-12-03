@@ -5,7 +5,7 @@ import { edgePath, responsePath, mapBoundaries, storageFlow, transportBoundary }
 import { escapeHtml as escape } from "../../lib/html.js"
 import { dataValue } from "../../lib/presentation.js"
 import { controlComponents } from "../../lib/component-controls.js"
-import { requiredById } from "../dom.js"
+import { deferWhilePressed, requiredById } from "../dom.js"
 import { mountMapNavigation } from "./map-navigation.js"
 import { mountComponentTable } from "./component-table.js"
 import { readPreferences, savePreferences } from "../../lib/preferences.js"
@@ -29,7 +29,9 @@ const statusTone = (state: string) => state === "completed" || state === "ready"
 
 export function mountControls({ root, onRefresh, onAction }: ControlsOptions): ControlsFeature {
   const navigation = mountMapNavigation(root)
+  const press = deferWhilePressed(root)
   const startSystem = requiredById<HTMLButtonElement>(root, "start-system")
+  const startSystemTitle = startSystem.title
   const stopSystem = requiredById<HTMLButtonElement>(root, "stop-system")
   const autoReconnect = requiredById<HTMLInputElement>(root, "auto-reconnect")
   const autoWake = requiredById<HTMLInputElement>(root, "auto-wake")
@@ -81,6 +83,7 @@ export function mountControls({ root, onRefresh, onAction }: ControlsOptions): C
   let receivedAt = 0
   let loading = true
   let pending = false
+  let opening = false
   let message = ""
   let selected: NodeID | null = null
   let inspected: NodeID | null = null
@@ -120,8 +123,10 @@ export function mountControls({ root, onRefresh, onAction }: ControlsOptions): C
     transportHeading.querySelector("[data-boundary-label]")!.textContent = transport.label
     transportHeading.querySelector("[data-boundary-title]")!.textContent = transport.title
     setText("map-boundary-tunnel-description", `${transport.label} · ${transport.title}. ${transport.detail}`)
-    const unavailable = stale || pending || !system?.managed
-    const disabled = unavailable || Boolean(system?.recovery.busy) || topology?.run?.status === "running"
+    const unavailableReason = stale ? "Requires a connection to the local supervisor." : !system?.managed ? "Requires a managed supervisor." : ""
+    const unavailable = Boolean(unavailableReason) || pending
+    const operationRunning = Boolean(system?.recovery.busy) || topology?.run?.status === "running"
+    const disabled = unavailable || operationRunning
     const stopped = topology?.intent.system === "stopped"
     const remoteStopped = topology?.intent.remote === "stopped"
     const canShutdown = !unavailable && !shutdownInProgress(system)
@@ -131,7 +136,8 @@ export function mountControls({ root, onRefresh, onAction }: ControlsOptions): C
     const settingRules = system?.settings_availability
     startSystem.disabled = unavailable || (rules ? !rules.start?.available : disabled || !topology)
     stopSystem.disabled = unavailable || (rules ? !rules.stop?.available : !canShutdown || !topology || Boolean(topology.shutdown_blockers.length))
-    stopSystem.title = topology?.shutdown_blockers.length ? `Configure stop_command for: ${topology.shutdown_blockers.join(", ")}` : "Stop managed applications and, when supported, the remote host. Recovery is cancelled first; the dashboard and supervisor stay running."
+    startSystem.title = unavailableReason || (rules?.start?.reason ? controlError(rules.start.reason) : startSystemTitle)
+    stopSystem.title = unavailableReason || (topology?.shutdown_blockers.length ? `Configure stop_command for: ${topology.shutdown_blockers.join(", ")}` : rules?.stop?.reason ? controlError(rules.stop.reason) : "Stop managed applications and, when supported, the remote host. Recovery is cancelled first; the dashboard and supervisor stay running.")
     autoReconnect.disabled = unavailable || (settingRules ? !settingRules.auto_reconnect.available : disabled || Boolean(stopped || remoteStopped))
     autoWakeSetting.hidden = !canWake && !(settingRules && system?.settings.auto_wake)
     autoWake.disabled = unavailable || (settingRules ? !settingRules.auto_wake.available : disabled || !canWake || Boolean(stopped || remoteStopped))
@@ -142,7 +148,7 @@ export function mountControls({ root, onRefresh, onAction }: ControlsOptions): C
     const availability = requiredById<HTMLElement>(root, "settings-availability")
     const settingsReason = loading ? "Loading supervisor status…" : stale ? "Settings are unavailable until fresh supervisor status is available." : !system?.managed ? "Settings require a managed supervisor." : pending ? "Saving or submitting an operation…" : settingRules ? settingRules.auto_reconnect.available ? "" : controlError(settingRules.auto_reconnect.reason) : disabled ? "Settings are unavailable while a recovery operation is running." : stopped || remoteStopped ? "Explicitly resume the stopped system or wake the remote host in Controls before changing recovery settings." : ""
     availability.hidden = !settingsReason
-    availability.textContent = settingsReason
+    if (availability.textContent !== settingsReason) availability.textContent = settingsReason
 
     setBadge("architecture-data-state", loading ? "Loading status…" : !system ? "Waiting for status…" : stale ? "Last known values · stale" : "Live supervisor data", stale || loading ? "neutral" : "good")
     if (system) {
@@ -183,7 +189,7 @@ export function mountControls({ root, onRefresh, onAction }: ControlsOptions): C
       setText("shutdown-blockers", topology?.shutdown_blockers.length ? `Configure stop_command for: ${topology.shutdown_blockers.join(", ")}. No services will be stopped until these commands are configured.` : "")
     }
 
-    components.update(system, stale, disabled, canShutdown, unavailable)
+    components.update(system, { stale, unavailableReason, pending, opening, operationRunning, canShutdown })
     const remoteNode = topology?.nodes.find((node) => node.id === "remote")
     remoteHostLabel.textContent = remoteNode?.label ?? "Remote computer"
     remoteHost.setAttribute("aria-pressed", String(selected === "remote"))
@@ -239,19 +245,23 @@ export function mountControls({ root, onRefresh, onAction }: ControlsOptions): C
       ? `${escape(selectedLabel ?? readableLabel(selected))} · ${dataValue(`${edges.querySelectorAll(".selected").length} visible arrows highlighted`)}`
       : "No component selected"
     if (inspected) renderInspector(topology?.nodes.find((node) => node.id === inspected))
-    const text = message || (loading ? "" : stale ? "System status is stale. Lifecycle actions are disabled until fresh status is available." : !topology ? "The supervisor needs the topology update before map controls are available. No running services were changed." : "")
+    const topologyNote = !loading && !stale && system?.managed && !topology
+      ? "The supervisor needs the topology update before map controls are available. No running services were changed."
+      : ""
+    const text = [opening ? "Opening VS Code…" : "", pending ? "Submitting operation…" : "", message || topologyNote].filter(Boolean).join(" ")
     notice.hidden = !text
     if (notice.textContent !== text) notice.textContent = text
   }
 
   async function actionRequest(component: string, action: ComponentAction) {
-    if (destroyed || !system || stale || pending || !system.managed || !system.topology) return
+    const isOpen = action === "open"
+    if (destroyed || !system || stale || !system.managed || !system.topology || (isOpen ? opening : pending)) return
     const rule = system.action_availability?.[component]?.[action]
     if (system.contract_version) {
       if (!rule?.available) return
     } else {
       const stopping = action === "stop" && (component === "all" || component === "remote")
-      if ((system.recovery.busy || system.topology.run?.status === "running") && (!stopping || shutdownInProgress(system))) return
+      if (isOpen ? shutdownInProgress(system) : (system.recovery.busy || system.topology.run?.status === "running") && (!stopping || shutdownInProgress(system))) return
       if (component !== "all") {
         const node = system.topology.nodes.find((node) => node.id === component)
         const remotePaused = system.topology.intent.remote === "stopped" && ["tunnel", "relay"].includes(component) && action !== "stop"
@@ -267,18 +277,20 @@ export function mountControls({ root, onRefresh, onAction }: ControlsOptions): C
       const explanation = systemAction && action === "start" ? `Start missing configured local services, recover the connection and enable automatic recovery? Frontend applications are not opened by this action.${supportsRemote(system, "host.wake") ? " The existing remote host may be woken and compute billing may resume. Automatic wake permission is not enabled." : " The remote host must already be running; this provider does not support waking it."}` : systemAction && action === "stop" ? `Cancel active recovery, disable automatic reconnect and wake, and shut down the managed local applications${supportsRemote(system, "host.stop") ? " and remote host" : " (remote power-off is unsupported; the remote host stays running)"}? The dashboard and supervisor stay running. This computer stays on.${supportsRemote(system, "host.stop") ? " Remote shutdown is only confirmed after the hosting provider reports the host stopped; compute charges may continue until then." : ""}` : component === "remote" && action === "stop" ? "Shut down the remote host? Active requests will be interrupted. Automatic reconnect and wake will be disabled until explicitly resumed. Compute charges may continue until the hosting provider confirms the host stopped." : action === "wake" ? "Wake the existing remote host and recover its connection? Compute billing may resume. This does not enable automatic wake." : `Restart ${system.topology.nodes.find((node) => node.id === component)?.label ?? component}? Active requests may be interrupted and provider work may already be billed.`
       if (!window.confirm(`${explanation} Saved files, tokens, cache, sessions and responses are preserved.`)) return
     }
-    pending = true
-    message = "Submitting operation…"
+    if (isOpen) opening = true
+    else pending = true
+    message = ""
     render()
     try {
       const requestID = [...crypto.getRandomValues(new Uint8Array(16))].map((byte) => byte.toString(16).padStart(2, "0")).join("")
       const id = await sendControl("action", { component, action, confirmed: needsConfirmation, request_id: requestID }, system.csrf_token, system.contract_version)
-      message = action === "open" ? "Open request sent. The supervisor does not observe the editor window; no model request was submitted." : `Operation accepted${id ? ` (${id})` : ""}. Current status is shown in Controls; no model generation was submitted.`
+      message = isOpen ? "Open request sent. The supervisor does not observe the editor window; no model request was submitted." : `Operation accepted${id ? ` (${id})` : ""}. Current status is shown in Controls; no model generation was submitted.`
       onAction?.()
     } catch (error) {
       message = error instanceof Error ? error.message : "The outcome is uncertain. Refresh status before submitting another operation."
     } finally {
-      pending = false
+      if (isOpen) opening = false
+      else pending = false
       onRefresh()
       render()
     }
@@ -293,6 +305,7 @@ export function mountControls({ root, onRefresh, onAction }: ControlsOptions): C
     const confirmed = (rule?.confirmation_required ?? true) && wake && !system.settings.auto_wake
     if (confirmed && !window.confirm("Allow automatic wake of the existing remote host, even with this page closed? Compute billing may resume.")) { render(); return }
     pending = true
+    message = ""
     render()
     try {
       const values = { auto_reconnect: reconnect, auto_wake: wake }
@@ -362,7 +375,19 @@ export function mountControls({ root, onRefresh, onAction }: ControlsOptions): C
   autoWake.addEventListener("change", () => void settings("auto_wake"))
 
   return {
-    update(status, nextStale, nextReceivedAt, nextLoading = false) { if (status) system = status; stale = nextStale; receivedAt = nextReceivedAt ?? receivedAt; loading = nextLoading; render() },
-    destroy() { destroyed = true; navigation.destroy(); components.destroy(); inspector.close() },
+    update(status, nextStale, nextReceivedAt, nextLoading = false) {
+      if (status) system = status
+      stale = nextStale
+      receivedAt = nextReceivedAt ?? receivedAt
+      loading = nextLoading
+      if (!press.defer(render)) render()
+    },
+    destroy() {
+      destroyed = true
+      press.destroy()
+      navigation.destroy()
+      components.destroy()
+      inspector.close()
+    },
   }
 }

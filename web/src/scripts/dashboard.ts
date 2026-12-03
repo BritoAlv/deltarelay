@@ -60,7 +60,7 @@ export function startDashboard(doc: Document = document, options: DashboardOptio
   const initialHost = hostScoped ? readViewParams(doc, "host").get("host") ?? "" : ""
   if (!hostScoped) replaceParams(doc, { host: null })
 
-  let state: DashboardViewState = { snapshot: null, stale: false, paused: false, busy: false, error: "", system: null, host: initialHost }
+  let state: DashboardViewState = { snapshot: null, stale: false, paused: false, error: "", system: null, host: initialHost }
   let generation = 0
   let destroyed = false
   let rangeClock: number | undefined
@@ -104,14 +104,13 @@ export function startDashboard(doc: Document = document, options: DashboardOptio
   const poller = createPoller({ intervalMs: 10_000, run: refresh, document: doc, onPaused: render })
 
   function headerView(): HeaderView {
-    const { snapshot, stale, paused, busy, host } = state
+    const { snapshot, stale, paused, host } = state
     const collectedAt = state.health?.collected_at ?? snapshot?.collected_at
     return {
       label: stale ? "Disconnected" : collectedAt ? paused ? "Paused" : "Live" : "Connecting…",
-      updatedAt: collectedAt ? `Updated ${relativeTime(collectedAt)}` : waitingLabel,
+      updatedAt: collectedAt ? `Updated ${relativeTime(collectedAt)}` : stale ? "No data received" : waitingLabel,
       paused,
       stale,
-      busy,
       host,
       hosts: historyHosts(snapshot),
       notice: dashboardNotice(state),
@@ -156,23 +155,21 @@ export function startDashboard(doc: Document = document, options: DashboardOptio
 
   function refresh(): Promise<void> {
     if (destroyed) return Promise.resolve()
-    if (refreshTask) {
-      refreshPending = true
-      return refreshTask
-    }
+    if (refreshTask) return refreshTask
+    header.setRefreshing(true)
     refreshTask = (async () => {
       do {
         refreshPending = false
         await refreshOnce()
       } while (refreshPending && !destroyed)
-    })().finally(() => { refreshTask = null })
+    })().finally(() => {
+      refreshTask = null
+      if (!destroyed) header.setRefreshing(false)
+    })
     return refreshTask
   }
 
   async function refreshOnce() {
-    if (destroyed) return
-    state = { ...state, busy: true }
-    render()
     const current = ++generation
     const controller = new AbortController()
     const timeout = view.setTimeout(() => controller.abort(), 7000)
@@ -185,11 +182,11 @@ export function startDashboard(doc: Document = document, options: DashboardOptio
       const requestedClock = Date.now()
       const requestedRange = range?.render(null, requestedClock)
       const next = await fetchSnapshot(controller.signal, { compact: true, range: requestedRange, host: state.host, now: requestedClock })
-      if (destroyed || current !== generation) return
+      if (destroyed || refreshPending || current !== generation) return
       rangeClock = next.overview ? requestedClock : undefined
       state = { ...state, snapshot: next, stale: false, error: "" }
     } catch (error) {
-      if (destroyed || current !== generation) return
+      if (destroyed || refreshPending || current !== generation) return
       state = {
         ...state,
         stale: true,
@@ -197,15 +194,12 @@ export function startDashboard(doc: Document = document, options: DashboardOptio
       }
     } finally {
       view.clearTimeout(timeout)
-      if (!destroyed && current === generation) {
-        state = { ...state, busy: false }
-        render()
-      }
+      if (!destroyed && !refreshPending && current === generation) render()
     }
   }
 
   function requestRefresh() {
-    if (state.busy) refreshPending = true
+    if (refreshTask) refreshPending = true
     else void refresh()
   }
 
@@ -222,6 +216,7 @@ export function startDashboard(doc: Document = document, options: DashboardOptio
     destroy() {
       destroyed = true
       poller.stop()
+      header.destroy()
       unsubscribe?.()
       if (healthTimer !== null) view.clearInterval(healthTimer)
       traffic?.destroy()

@@ -10,7 +10,7 @@ import { readSort, sortParams, type SortState } from "../../lib/url-state.js"
 import { readViewParams, replaceViewParams } from "../../lib/preferences.js"
 import { compactTokens, keyNames, keySummary, tokenNumber, type UsageReport, type UsageSession } from "../../lib/usage.js"
 import { contextChart, requestUsageDetails } from "../../lib/usage-presentation.js"
-import { required, requiredById } from "../dom.js"
+import { deferWhilePressed, mountSessionRows, required, requiredById } from "../dom.js"
 import { createRequestPages } from "./request-pages.js"
 import { mountUsageScope } from "./usage-scope.js"
 
@@ -51,7 +51,9 @@ export function mountSessions(root: HTMLElement, dialog: HTMLDialogElement, opti
   const doc = root.ownerDocument
   const search = requiredById<HTMLInputElement>(root, "session-search")
   const exportButton = requiredById<HTMLButtonElement>(root, "export-button")
-  const rowsBody = requiredById(root, "session-rows")
+  const rowsBody = requiredById<HTMLTableSectionElement>(root, "session-rows")
+  const renderRows = mountSessionRows(rowsBody)
+  const rowPress = deferWhilePressed(rowsBody)
   const tableScroll = requiredById<HTMLElement>(root, "session-table-scroll")
   const summary = requiredById<HTMLElement>(root, "table-summary")
   const empty = requiredById<HTMLElement>(root, "sessions-empty")
@@ -67,7 +69,8 @@ export function mountSessions(root: HTMLElement, dialog: HTMLDialogElement, opti
   const clearFiltersEmpty = requiredById<HTMLButtonElement>(root, "clear-session-filters-empty")
   const sortSelect = requiredById<HTMLSelectElement>(root, "session-sort")
   const sortDirectionButton = requiredById<HTMLButtonElement>(root, "session-sort-direction")
-  const detail = requiredById(dialog, "session-detail")
+  const detail = requiredById<HTMLElement>(dialog, "session-detail")
+  const detailPress = deferWhilePressed(detail)
   const detailTitle = requiredById(dialog, "detail-title")
   const closeDetail = requiredById<HTMLButtonElement>(dialog, "close-detail")
   const measureLink = requiredById<HTMLAnchorElement>(dialog, "detail-measure")
@@ -242,7 +245,7 @@ export function mountSessions(root: HTMLElement, dialog: HTMLDialogElement, opti
   }
 
   function renderDetail() {
-    if (!state?.snapshot || selectedSession === null) return
+    if (!state?.snapshot || selectedSession === null || detailPress.defer(renderDetail)) return
     const snapshot: Snapshot = state.snapshot
     const session = displaySessions(snapshot, state.host).find((candidate) => candidate.id === selectedSession)
     if (!session) {
@@ -269,9 +272,16 @@ export function mountSessions(root: HTMLElement, dialog: HTMLDialogElement, opti
       const measurementState = request.state === "running" ? "Pending" : request.usage?.state === "complete" ? "Complete" : request.usage?.state === "partial" ? "Partial" : "Unavailable"
       return `<p class="request-usage metadata-line">${dataValue(request.api_key?.name ?? "Unknown credential")}${dataValue(request.usage?.response_model || request.usage?.model || request.upstream)}<span>${dataValue(`${compactTokens(request.usage?.input_tokens)} in`)}</span><span>${dataValue(`${compactTokens(request.usage?.output_tokens)} out`)}</span>${dataValue(measurementState)}</p>`
     }
+    const active = doc.activeElement as HTMLElement | null
+    const pageAction = detail.contains(active) ? active?.dataset.requestPage : undefined
+    const usageDetails = detail.querySelector<HTMLDetailsElement>(".usage-transfer-details")
+    const usageOpen = usageDetails?.open ?? false
+    const usageFocused = active === usageDetails?.firstElementChild
     detail.innerHTML = `<div class="detail-meta"><span class="metadata-line">${dataValue(session.upstream || "Unknown upstream")}<span>${dataValue(session.hosts.join(", "))}</span><span>${dataValue(integer(session.requests))} requests</span><span>${dataValue(integer(session.failed))} failed</span>${session.legacy ? `<span>${dataValue(integer(session.legacy))} legacy</span>` : ""}<span>${dataValue(integer(session.cancelled))} cancelled</span></span>${pill(sessionState(session), sessionState(session))}</div><div class="detail-stats"><div class="detail-stat"><span>Upload reduction</span><strong class="${reduction !== null && reduction < 0 ? "negative" : "accent"}">${escape(percentage(reduction))}</strong></div><div class="detail-stat"><span>Bandwidth saved</span><strong>${escape(bytes(session.body_bytes - session.encoded_upload_bytes))}</strong></div><div class="detail-stat"><span>Recorded call time</span><strong>${escape(duration(session.duration_ms))}</strong></div></div>${usageHeading}${usageStats}<h3>Recent requests <span class="section-meta">${dataValue(integer(requests.length))} retained</span></h3>${requests.map((request) => `<div class="request-entry"><div><code translate="no">${escape(request.id)}</code><p class="metadata-line">${dataValue(request.kind)}${dataValue(request.host || "local")}${dataValue(relativeTime(request.started_at))}${dataValue(duration(request.state === "running" ? Date.parse(snapshot.collected_at) - Date.parse(request.started_at) : request.duration_ms))}${request.status ? dataValue(`HTTP ${request.status}`) : ""}</p>${request.error_code ? `<p class="request-error">${escape(request.error_code)}</p>` : ""}</div><div>${pill(request.state, request.state === "completed" ? "good" : request.state === "running" ? "active" : request.state === "cancelled" ? "neutral" : "warning")}<p class="request-transfer metadata-line">${request.state === "running" ? "Transfer totals pending" : `${dataValue(bytes(request.transfer.body_bytes))}${iconMarkup("arrow-right", 14)}<span class="sr-only">to</span>${dataValue(bytes(request.transfer.request_body_bytes_sent))}`}</p></div>${requestUsage(request)}</div>`).join("")}<p class="detail-note">${session.id ? "Session ID is opaque; no title or content is shown." : "Requests without a valid session ID are grouped here."} New history is retained indefinitely; request lists may still be incomplete for sessions recorded before unlimited retention. “Interrupted” after a gateway restart does not mean the remote job was cancelled. Recover saved responses with the request CLI before resubmitting.</p>`
     if (requestPage.paged) detail.insertAdjacentHTML("beforeend", requestPages.controls())
-    if (requests.length) detail.insertAdjacentHTML("beforeend", `<details class="usage-transfer-details"><summary class="text-button">Full model usage for requests on this page</summary>${requests.map((request) => requestUsageDetails(request)).join("")}</details>`)
+    if (requests.length) detail.insertAdjacentHTML("beforeend", `<details class="usage-transfer-details"${usageOpen ? " open" : ""}><summary class="text-button">Full model usage for requests on this page</summary>${requests.map((request) => requestUsageDetails(request)).join("")}</details>`)
+    if (usageFocused) detail.querySelector<HTMLElement>(".usage-transfer-details summary")?.focus({ preventScroll: true })
+    if (pageAction) detail.querySelector<HTMLElement>(`[data-request-page="${pageAction}"]`)?.focus({ preventScroll: true })
     const readout = detail.querySelector<HTMLOutputElement>("#usage-context-readout")
     const crosshair = detail.querySelector<SVGLineElement>("#usage-context-crosshair")
     for (const point of detail.querySelectorAll<SVGElement>("[data-context-point]")) {
@@ -654,6 +664,7 @@ export function mountSessions(root: HTMLElement, dialog: HTMLDialogElement, opti
   }
 
   function renderSessions() {
+    if (rowPress.defer(renderSessions)) return
     updateSortControls()
     if (!state?.snapshot) {
       renderPending(state && dataPhase(state) === "unavailable" ? "unavailable" : "loading")
@@ -672,11 +683,7 @@ export function mountSessions(root: HTMLElement, dialog: HTMLDialogElement, opti
     if (state?.snapshot) page = Math.min(page, totalPages)
     const start = (page - 1) * pageSize
     const rows = sessions.slice(start, start + pageSize)
-    const active = root.ownerDocument.activeElement as HTMLElement | null
-    const focusedRowButton = active && rowsBody.contains(active) ? active.closest<HTMLButtonElement>("button[data-session-id]") : null
-    const focusedSession = focusedRowButton?.dataset.sessionId
-    const focusedClass = focusedRowButton?.classList.contains("row-detail") ? "row-detail" : "session-name"
-    rowsBody.innerHTML = rows.map((session) => {
+    renderRows(rows.map((session) => {
       const current = sessionState(session)
       const reduction = savings(session.body_bytes, session.encoded_upload_bytes)
       const label = session.id || "Unattributed requests"
@@ -687,12 +694,8 @@ export function mountSessions(root: HTMLElement, dialog: HTMLDialogElement, opti
       const inputTitle = metrics?.input_tokens == null ? "No input token measurement in the selected scope" : `${tokenNumber(metrics.input_tokens)} input tokens · reported for ${tokenNumber(metrics.input_requests)} of ${tokenNumber(measured!.requests)} requests`
       const outputTitle = metrics?.output_tokens == null ? "No output token measurement in the selected scope" : `${tokenNumber(metrics.output_tokens)} output tokens · reported for ${tokenNumber(metrics.output_requests)} of ${tokenNumber(measured!.requests)} requests`
       const contextTitle = metrics?.latest_context == null ? "No input context measurement in the selected scope" : `Latest ${tokenNumber(metrics.latest_context)} · peak ${tokenNumber(metrics.peak_context)} input tokens`
-      return `<tr><td><button class="session-name" type="button" data-session-id="${escape(session.id)}" title="${escape(label)}" translate="no">${escape(label)}</button></td><td><span class="session-host" translate="no" title="${escape(session.hosts.join(", ") || "local")}">${escape(session.hosts.join(", ") || "local")}</span></td><td>${pill(current === "active" ? `${session.active} active` : current === "attention" ? "Attention" : "Idle", current)}</td><td><span class="usage-key-name${measured ? "" : " unknown"}" title="${escape(keyTitle)}">${escape(keyLabel)}</span></td><td class="number">${integer(session.requests)}</td><td class="number">${escape(bytes(session.body_bytes))}</td><td class="number">${escape(bytes(session.encoded_upload_bytes))}</td><td class="number"><span class="reduction-cell ${reduction !== null && reduction < 0 ? "negative" : ""}">${escape(percentage(reduction))}<span class="reduction-track" aria-hidden="true"><span style="width:${Math.max(0, Math.min(100, reduction ?? 0))}%"></span></span></span></td><td class="number usage-number" title="${escape(inputTitle)}">${escape(compactTokens(metrics?.input_tokens))}</td><td class="number usage-number" title="${escape(outputTitle)}">${escape(compactTokens(metrics?.output_tokens))}</td><td class="number usage-number" title="${escape(contextTitle)}">${escape(compactTokens(metrics?.latest_context))}</td><td title="${escape(new Date(session.updated_at).toLocaleString())}">${escape(relativeTime(session.updated_at))}</td><td><button class="row-detail" type="button" data-session-id="${escape(session.id)}" aria-label="Inspect ${escape(label)}">${iconMarkup("arrow", 16)}</button></td></tr>`
-    }).join("")
-    if (focusedSession !== undefined) {
-      const replacement = [...rowsBody.querySelectorAll<HTMLButtonElement>(`button.${focusedClass}[data-session-id]`)].find((button) => button.dataset.sessionId === focusedSession)
-      replacement?.focus({ preventScroll: true })
-    }
+      return `<tr data-session-row="${escape(session.id)}"><td><button class="session-name" type="button" data-session-id="${escape(session.id)}" title="${escape(label)}" translate="no">${escape(label)}</button></td><td><span class="session-host" translate="no" title="${escape(session.hosts.join(", ") || "local")}">${escape(session.hosts.join(", ") || "local")}</span></td><td>${pill(current === "active" ? `${session.active} active` : current === "attention" ? "Attention" : "Idle", current)}</td><td><span class="usage-key-name${measured ? "" : " unknown"}" title="${escape(keyTitle)}">${escape(keyLabel)}</span></td><td class="number">${integer(session.requests)}</td><td class="number">${escape(bytes(session.body_bytes))}</td><td class="number">${escape(bytes(session.encoded_upload_bytes))}</td><td class="number"><span class="reduction-cell ${reduction !== null && reduction < 0 ? "negative" : ""}">${escape(percentage(reduction))}<span class="reduction-track" aria-hidden="true"><span style="width:${Math.max(0, Math.min(100, reduction ?? 0))}%"></span></span></span></td><td class="number usage-number" title="${escape(inputTitle)}">${escape(compactTokens(metrics?.input_tokens))}</td><td class="number usage-number" title="${escape(outputTitle)}">${escape(compactTokens(metrics?.output_tokens))}</td><td class="number usage-number" title="${escape(contextTitle)}">${escape(compactTokens(metrics?.latest_context))}</td><td title="${escape(new Date(session.updated_at).toLocaleString())}">${escape(relativeTime(session.updated_at))}</td><td><button class="row-detail" type="button" data-session-id="${escape(session.id)}" aria-label="Inspect ${escape(label)}">${iconMarkup("arrow", 16)}</button></td></tr>`
+    }).join(""))
     empty.hidden = sessions.length > 0
     // Keep the header visible when filters exclude every row so the column
     // filter buttons remain reachable. Hide the table only when there is no
@@ -829,7 +832,12 @@ export function mountSessions(root: HTMLElement, dialog: HTMLDialogElement, opti
   updateFilterControls()
 
   return {
-    destroy() { requestPages.destroy(); usage.destroy() },
+    destroy() {
+      rowPress.destroy()
+      detailPress.destroy()
+      requestPages.destroy()
+      usage.destroy()
+    },
     render(nextState) {
       state = nextState
       usage.render(nextState)

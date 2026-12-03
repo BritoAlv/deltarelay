@@ -1,6 +1,6 @@
 import { relativeTime } from "../lib/metrics.js"
 import { createPoller } from "../lib/polling.js"
-import { connectionState, fetchSystem, type SystemStatus } from "../lib/system.js"
+import { connectionState, controlError, fetchSystem, type SystemStatus } from "../lib/system.js"
 import { systemObservations, type SystemObservation } from "../lib/state.js"
 import { mountControls } from "./features/controls.js"
 import { mountHeader } from "./features/header.js"
@@ -40,13 +40,14 @@ export function startSystemStatus(doc: Document = document, options: SystemOptio
   const controlsRoot = doc.getElementById("controls")
   let system: SystemStatus | null = null
   let stale = true
-  let busy = false
   let paused = false
   let receivedAt = 0
   let attempted = false
   let destroyed = false
   let setupStatus: SetupStatus | null = null
   let setupStale = true
+  let refreshTask: Promise<void> | null = null
+  let refreshPending = false
 
   const header = manageHeader ? mountHeader({
     doc,
@@ -54,12 +55,12 @@ export function startSystemStatus(doc: Document = document, options: SystemOptio
     onRefresh: () => void refresh(),
     onPauseToggle: () => togglePause(),
   }) : null
-  const controls = controlsRoot ? mountControls({ root: controlsRoot, onRefresh: () => void refresh() }) : null
+  const controls = controlsRoot ? mountControls({ root: controlsRoot, onRefresh: refreshAfterAction }) : null
   const authRoot = doc.getElementById("provider-auth")
   const auth = authRoot ? mountAuth(authRoot) : null
   const setupRoot = doc.getElementById("remote-setup")
-  const setup = setupRoot ? mountSetup(setupRoot, () => void refresh()) : null
-  const poller = createPoller({ intervalMs: controlsRoot ? 1_000 : 5_000, run: refreshStatus, document: doc, onPaused: render })
+  const setup = setupRoot ? mountSetup(setupRoot, refreshAfterAction) : null
+  const poller = createPoller({ intervalMs: controlsRoot ? 1_000 : 5_000, run: refresh, document: doc, onPaused: render })
   const countdownTimer: ReturnType<typeof setInterval> | null = auth && autoStart
     ? view.setInterval(() => { if (doc.visibilityState !== "hidden") auth.render() }, 1_000)
     : null
@@ -89,17 +90,14 @@ export function startSystemStatus(doc: Document = document, options: SystemOptio
     setup?.update(setupStatus, system, stale || setupStale)
     systemObservations.publish(observation())
     if (!header) return
-    const notice = initializing
-      ? null
-      : stale
-        ? "System status is stale. Controls are disabled until a fresh connection is available."
-        : paused ? "Automatic status refresh is paused." : null
+    let notice = ""
+    if (!initializing && stale) notice = `Can’t reach the local supervisor.${system?.managed ? " Showing the last known status." : ""}`
+    else if (system && !system.managed) notice = controlError(system.error ?? "controls_not_configured")
     header.render({
-      label: initializing ? "Connecting…" : stale ? "Disconnected" : system ? paused ? "Paused" : "Live" : "Connecting…",
-      updatedAt: system ? `Updated ${relativeTime(system.collected_at)}` : waitingLabel,
+      label: initializing ? "Connecting…" : stale ? "Disconnected" : !system?.managed ? "Unmanaged" : paused ? "Paused" : "Live",
+      updatedAt: system ? `Updated ${relativeTime(system.collected_at)}` : initializing ? waitingLabel : "No status received",
       paused,
       stale: !initializing && stale,
-      busy,
       notice,
     })
   }
@@ -111,41 +109,60 @@ export function startSystemStatus(doc: Document = document, options: SystemOptio
     render()
   }
 
-  async function refresh() {
-    await refreshStatus()
+  function refresh(): Promise<void> {
+    if (destroyed) return Promise.resolve()
+    if (refreshTask) return refreshTask
+    header?.setRefreshing(true)
+    refreshTask = (async () => {
+      do {
+        refreshPending = false
+        await Promise.all([refreshStatus(), refreshSetup()])
+      } while (refreshPending && !destroyed)
+    })().finally(() => {
+      refreshTask = null
+      if (!destroyed) header?.setRefreshing(false)
+    })
+    return refreshTask
+  }
+
+  function refreshAfterAction() {
+    // A read already underway may predate the accepted operation.
+    if (refreshTask) refreshPending = true
+    else void refresh()
   }
 
   async function refreshStatus() {
-    if (destroyed || busy) return
-    busy = true
-    render()
     try {
-      const [systemResult, setupResult] = await Promise.allSettled([
-        fetchSystem(AbortSignal.timeout(6000)),
-        setup ? fetchSetup(AbortSignal.timeout(6000)) : Promise.resolve(null),
-      ])
-      if (setupResult.status === "fulfilled") {
-        setupStatus = setupResult.value
-        setupStale = false
-      } else setupStale = true
-      if (systemResult.status === "rejected") throw systemResult.reason
-      const next = systemResult.value
-      if (destroyed) return
-      system = next
-      stale = false
-      receivedAt = Date.now()
+      const next = await fetchSystem(AbortSignal.timeout(6000))
+      if (destroyed || refreshPending) return
+      // The dashboard can return a valid HTTP response even when its
+      // supervisor is unreachable. It contains no new supervisor observation.
+      stale = next.error === "supervisor_unavailable"
+      if (!stale) {
+        system = next
+        receivedAt = Date.now()
+      }
     } catch {
-      if (destroyed) return
-      // Keep the last successful status on screen but mark it stale, which
-      // disables every control until a fresh observation arrives.
-      stale = true
+      if (!destroyed && !refreshPending) stale = true
     } finally {
-      if (!destroyed) {
-        busy = false
+      if (!destroyed && !refreshPending) {
         attempted = true
         render()
       }
     }
+  }
+
+  async function refreshSetup() {
+    if (!setup) return
+    try {
+      const next = await fetchSetup(AbortSignal.timeout(6000))
+      if (destroyed || refreshPending) return
+      setupStatus = next
+      setupStale = false
+    } catch {
+      if (!destroyed && !refreshPending) setupStale = true
+    }
+    if (!destroyed && !refreshPending) setup.update(setupStatus, system, stale || setupStale)
   }
 
   render()
@@ -168,6 +185,7 @@ export function startSystemStatus(doc: Document = document, options: SystemOptio
     destroy() {
       destroyed = true
       poller.stop()
+      header?.destroy()
       controls?.destroy()
       if (countdownTimer !== null) view.clearInterval(countdownTimer)
     },

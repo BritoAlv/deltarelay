@@ -1,9 +1,9 @@
 import { escapeHtml as escape } from "../../lib/html.js"
-import { controlError, supportsRemote, type SystemStatus } from "../../lib/system.js"
+import { controlError, shutdownInProgress, supportsRemote, type SystemStatus } from "../../lib/system.js"
 import { nodePresentation, observationStale, type ComponentAction, type NodeID } from "../../lib/topology.js"
 import { readSort, sortParams, type SortState } from "../../lib/url-state.js"
 import { readViewParams, replaceViewParams } from "../../lib/preferences.js"
-import { requiredById } from "../dom.js"
+import { orderChildren, requiredById } from "../dom.js"
 
 export const actionLabels: Record<ComponentAction, string> = { start: "Start", recover: "Recover", restart: "Restart", wake: "Wake", stop: "Stop", open: "Open" }
 const readable = (value: string) => value.replaceAll("_", " ").replace(/^./, (letter) => letter.toUpperCase())
@@ -16,6 +16,15 @@ const asSortKey = (value: string | undefined): SortKey | undefined => sortKeys.f
 const textColumn = (key: Column) => key === "component" || key === "description"
 const sortWord = (direction: "asc" | "desc") => direction === "asc" ? "ascending" : "descending"
 const filterParams: Record<Column, string> = { component: "component_contains", type: "type", description: "description_contains", status: "status", lifecycle: "lifecycle", location: "location" }
+
+interface ComponentAvailability {
+  stale: boolean
+  unavailableReason: string
+  pending: boolean
+  opening: boolean
+  operationRunning: boolean
+  canShutdown: boolean
+}
 
 export function mountComponentTable(root: HTMLElement, onAction: (id: NodeID, action: ComponentAction) => void, onDetails: (id: NodeID) => void) {
   const doc = root.ownerDocument
@@ -39,7 +48,6 @@ export function mountComponentTable(root: HTMLElement, onAction: (id: NodeID, ac
   const doneFilterButton = requiredById<HTMLButtonElement>(popover, "done-component-filter")
   const clearFilterButton = requiredById<HTMLButtonElement>(popover, "clear-component-filter")
   const defaultOrder = new Map(rows.map((row, index) => [row, index]))
-  const signatures = new Map<NodeID, string>()
   // The filter popover lives outside the scroll container so no table edge clips it.
   doc.body.append(popover)
   const initial = readViewParams(doc, "components")
@@ -148,11 +156,7 @@ export function mountComponentTable(root: HTMLElement, onAction: (id: NodeID, ac
     const direction = sort.direction === "asc" ? 1 : -1
     const ordered = [...rows].sort((a, b) => (sort.key === "default" ? 0 : value(a, sort.key).localeCompare(value(b, sort.key), undefined, { numeric: true, sensitivity: "base" }) * direction)
       || defaultOrder.get(a)! - defaultOrder.get(b)!)
-    if (ordered.some((row, index) => row !== body.children[index])) {
-      const focused = body.contains(doc.activeElement) ? doc.activeElement as HTMLElement : null
-      body.append(...ordered)
-      focused?.focus({ preventScroll: true })
-    }
+    orderChildren(body, ordered)
     const visible = rows.filter((row) => !row.hidden).length
     const activeFilters = columns.filter((key) => filters[key].trim()).length + Number(Boolean(search.value.trim()))
     empty.hidden = visible > 0
@@ -193,7 +197,7 @@ export function mountComponentTable(root: HTMLElement, onAction: (id: NodeID, ac
 
   listen(doc, "click", (event) => {
     const target = (event.target as Element).closest<HTMLButtonElement>("[data-component-action], [data-component-detail]")
-    if (!target || target.disabled || !root.contains(target)) return
+    if (!target || target.disabled || target.getAttribute("aria-disabled") === "true" || !root.contains(target)) return
     if (target.dataset.componentDetail) onDetails(target.dataset.componentDetail as NodeID)
     else onAction(target.closest<HTMLElement>("[data-component-id]")!.dataset.componentId as NodeID, target.dataset.componentAction as ComponentAction)
   })
@@ -254,14 +258,16 @@ export function mountComponentTable(root: HTMLElement, onAction: (id: NodeID, ac
   updateSortControls()
   applyView()
   return {
-    update(system: SystemStatus | null, stale: boolean, disabled: boolean, canShutdown = false, unavailable = stale) {
+    update(system: SystemStatus | null, availability: ComponentAvailability) {
+      const { stale, unavailableReason, pending, opening, operationRunning, canShutdown } = availability
       const stopped = system?.topology?.intent.system === "stopped"
       const remoteStopped = system?.topology?.intent.remote === "stopped"
+      const shuttingDown = shutdownInProgress(system)
       for (const row of rows) {
         const id = row.dataset.componentId as NodeID
         const node = system?.topology?.nodes.find((node) => node.id === id)
         const label = row.querySelector<HTMLElement>("[data-component-label]")!
-        if (node) label.textContent = node.label
+        if (node && label.textContent !== node.label) label.textContent = node.label
         label.title = label.textContent ?? ""
         const presentation = node ? nodePresentation(node, stale || observationStale(node, system!.collected_at)) : { label: "Not verified", tone: "neutral" }
         const status = row.querySelector<HTMLElement>("[data-component-status]")!
@@ -275,44 +281,55 @@ export function mountComponentTable(root: HTMLElement, onAction: (id: NodeID, ac
         const actions = (node?.actions ?? []).filter((action) => Object.hasOwn(actionLabels, action) && (id !== "remote" || action !== "stop" && action !== "wake" || supportsRemote(system, action === "stop" ? "host.stop" : "host.wake")))
         const started = node && ["running", "starting", "started"].includes(node.lifecycle)
         const primary = actions.includes("start") && !started ? "start" : actions.includes("recover") ? "recover" : actions.includes("wake") && node?.lifecycle === "stopped" ? "wake" : actions.includes("open") ? "open" : null
-        const rules = system?.action_availability?.[id]
-        const signature = JSON.stringify([actions, primary, unavailable, disabled, canShutdown, stopped, remoteStopped, started, node?.label, rules])
-        if (signatures.get(id) === signature) continue
-        signatures.set(id, signature)
-        const focused = doc.activeElement as HTMLElement | null
-        const focusedAction = focused && row.contains(focused) ? focused.dataset.componentAction : undefined
-        function button(action: ComponentAction) {
-          const button = doc.createElement("button")
-          button.type = "button"
-          button.className = `button ${action === "stop" ? "button-danger" : ""}`
-          button.dataset.componentAction = action
-          button.textContent = actionLabels[action]
-          button.setAttribute("aria-label", `${action} ${node!.label}`)
-          if (["restart", "wake", "stop"].includes(action)) button.title = "Requires confirmation"
+        const actionOrder = actions.filter((action) => action !== primary).sort((a, b) => Number(a === "stop") - Number(b === "stop"))
+        if (primary) actionOrder.unshift(primary)
+        const children: HTMLElement[] = actionOrder.map((action) => {
+          let button = actionsCell.querySelector<HTMLButtonElement>(`[data-component-action="${action}"]`)
+          if (!button) {
+            button = doc.createElement("button")
+            button.type = "button"
+            button.className = action === "stop" ? "button button-danger" : "button"
+            button.dataset.componentAction = action
+            button.textContent = actionLabels[action]
+            if (id === "remote" && action === "stop") button.id = "stop-remote"
+          }
+          const isOpen = action === "open"
+          const launching = isOpen && opening
+          const label = `${action} ${node!.label}`
+          if (button.getAttribute("aria-label") !== label) button.setAttribute("aria-label", label)
+          if (launching) button.setAttribute("aria-disabled", "true")
+          else button.removeAttribute("aria-disabled")
+          const rule = system?.action_availability?.[id]?.[action]
           const remotePaused = Boolean(remoteStopped) && (id === "tunnel" || id === "relay") && action !== "stop"
-          const stoppedIntent = (Boolean(stopped) || remotePaused) && action !== "open"
+          const stoppedIntent = (Boolean(stopped) || remotePaused) && !isOpen
             && !(id === "remote" && action === "stop")
           const emergencyRemoteStop = id === "remote" && action === "stop" && canShutdown
-          button.disabled = (disabled && !emergencyRemoteStop) || stoppedIntent || action === "start" && Boolean(started)
-          if (stoppedIntent) button.title = "Use Start / recover system to resume the intentionally stopped stack."
-          if (system?.contract_version) {
-            const rule = rules?.[action]
-            button.disabled = unavailable || !rule?.available
-            button.title = rule?.reason ? controlError(rule.reason) : rule?.confirmation_required ? "Requires confirmation" : ""
+          let reason = unavailableReason
+          if (!reason && pending && !isOpen) reason = "Another operation is being submitted."
+          if (!reason) {
+            if (system?.contract_version) {
+              if (!rule?.available) reason = rule?.reason ? controlError(rule.reason) : "This action is unavailable."
+            } else if (isOpen ? shuttingDown : operationRunning && !emergencyRemoteStop) {
+              reason = controlError("operation_in_progress")
+            } else if (stoppedIntent) {
+              reason = "Use Start / recover system to resume the intentionally stopped stack."
+            } else if (action === "start" && started) {
+              reason = "This component is already starting or running."
+            }
           }
-          if (id === "remote" && action === "stop") button.id = "stop-remote"
+          const confirmation = rule?.confirmation_required ?? ["restart", "wake", "stop"].includes(action)
+          button.disabled = Boolean(reason)
+          button.title = reason || (launching ? "Opening VS Code…" : confirmation ? "Requires confirmation" : "")
           return button
-        }
-        actionsCell.replaceChildren()
-        if (primary) actionsCell.append(button(primary))
-        else if (!node || node.owner === "user") {
-          const note = doc.createElement("span")
+        })
+        if (!primary && (!node || node.owner === "user")) {
+          const note = actionsCell.querySelector<HTMLElement>(".component-action-note") ?? doc.createElement("span")
           note.className = "component-action-note"
-          note.textContent = !node ? "Waiting for supervisor" : "Open not configured"
-          actionsCell.append(note)
+          const text = node ? "Open not configured" : stale ? "Waiting for supervisor" : "No supervisor actions"
+          if (note.textContent !== text) note.textContent = text
+          children.unshift(note)
         }
-        for (const action of actions.filter((action) => action !== primary).sort((a, b) => Number(a === "stop") - Number(b === "stop"))) actionsCell.append(button(action))
-        if (focusedAction) actionsCell.querySelector<HTMLButtonElement>(`[data-component-action="${focusedAction}"]`)?.focus({ preventScroll: true })
+        orderChildren(actionsCell, children)
       }
       applyView()
     },

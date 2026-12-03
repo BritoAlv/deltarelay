@@ -15,27 +15,30 @@ export function createRequestPages(onChange: () => void) {
   let before = 0
   let previous: number[] = []
   let page: RequestPage = { requests: [], total: 0, next_before: 0 }
+  let hasPage = false
   let loading = false
   let error = ""
   let controller: AbortController | null = null
   let generation = 0
   let destroyed = false
 
-  async function load() {
+  async function load(background = false) {
     controller?.abort()
     controller = new AbortController()
     const current = ++generation
-    loading = true
+    loading = !background
     error = ""
     try {
       const next = await fetchRequestPage(session, host, before, limit, AbortSignal.any([controller.signal, AbortSignal.timeout(7000)]), filter)
       if (destroyed || generation !== current) return
       page = next
+      hasPage = true
     } catch (cause) {
       if (destroyed || generation !== current) return
       error = cause instanceof Error ? cause.message : "Request history is unavailable."
     } finally {
       if (!destroyed && generation === current) {
+        controller = null
         loading = false
         onChange()
       }
@@ -58,18 +61,19 @@ export function createRequestPages(onChange: () => void) {
         before = selectedSequence === null ? 0 : selectedSequence + 1
         previous = before ? [0] : []
         page = { requests: [], total: 0, next_before: 0 }
+        hasPage = false
         revision = null
       }
-      if (revision !== snapshot) {
+      if (revision !== snapshot && (!revision || !controller)) {
         revision = snapshot
-        void load()
+        void load(hasPage)
       }
       return { ...page, paged: true, loading, error }
     },
     controls() {
       return `<div class="request-pagination" aria-live="polite">
         ${loading ? "<p>Loading request history…</p>" : ""}
-        ${error ? `<p role="status">${escapeHtml(error)}</p><button type="button" class="text-button" data-request-page="retry">Retry</button>` : ""}
+        ${error ? `<p role="status">${escapeHtml(error)}${hasPage ? " Showing the last loaded requests." : ""}</p><button type="button" class="text-button" data-request-page="retry">Retry</button>` : ""}
         <span>${page.total.toLocaleString()} retained requests · ${page.requests.length.toLocaleString()} on this page</span>
         <button type="button" class="text-button" data-request-page="newer"${loading || !previous.length ? " disabled" : ""}>Newer requests</button>
         <button type="button" class="text-button" data-request-page="older"${loading || !page.next_before ? " disabled" : ""}>Older requests</button>
@@ -83,8 +87,11 @@ export function createRequestPages(onChange: () => void) {
       } else if (action === "newer" && previous.length) {
         before = previous.pop()!
       } else if (action !== "retry") return
-      page = { ...page, requests: [] }
-      void load()
+      if (action !== "retry") {
+        hasPage = false
+        page = { ...page, requests: [], next_before: 0 }
+      }
+      void load(hasPage)
       onChange()
     },
     destroy() { destroyed = true; generation++; controller?.abort() },

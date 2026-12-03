@@ -19,7 +19,7 @@ import { dataPhase, type DashboardViewState } from "../../lib/state.js"
 import type { RelayRequest, Snapshot } from "../../lib/types.js"
 import { readSort, sortParams, type SortState } from "../../lib/url-state.js"
 import { readViewParams, replaceViewParams } from "../../lib/preferences.js"
-import { requiredById } from "../dom.js"
+import { deferWhilePressed, mountSessionRows, requiredById } from "../dom.js"
 import { mountInspection } from "./inspection.js"
 import { createRequestPages } from "./request-pages.js"
 import { requestUsageDetails } from "../../lib/usage-presentation.js"
@@ -92,7 +92,9 @@ export function mountMeasurement(root: HTMLElement): MeasurementFeature {
   const sortDirectionButton = requiredById<HTMLButtonElement>(root, "measurement-session-sort-direction")
   const sortButtons = [...root.querySelectorAll<HTMLButtonElement>("#measurement-session-dialog button[data-sort-key]")]
   const sortHeaders = [...root.querySelectorAll<HTMLElement>("#measurement-session-dialog th[data-sort-key]")]
-  const rowsBody = requiredById(root, "measurement-session-rows")
+  const rowsBody = requiredById<HTMLTableSectionElement>(root, "measurement-session-rows")
+  const renderRows = mountSessionRows(rowsBody)
+  const rowPress = deferWhilePressed(rowsBody)
   const tableScroll = requiredById<HTMLElement>(root, "measurement-session-scroll")
   const emptyBrowser = requiredById<HTMLElement>(root, "measurement-session-empty")
   const summary = requiredById(root, "measurement-session-summary")
@@ -101,7 +103,8 @@ export function mountMeasurement(root: HTMLElement): MeasurementFeature {
   const pageLabel = requiredById(root, "measurement-session-page")
   const notice = requiredById<HTMLElement>(root, "measurement-session-notice")
   const dialogSummary = requiredById(root, "measurement-session-dialog-summary")
-  const trace = requiredById(root, "measurement-trace")
+  const trace = requiredById<HTMLElement>(root, "measurement-trace")
+  const tracePress = deferWhilePressed(trace)
   const retention = requiredById(root, "retention-note")
   const doc = root.ownerDocument
   const inspectorRoot = requiredById<HTMLElement>(root, "request-inspector")
@@ -310,6 +313,7 @@ export function mountMeasurement(root: HTMLElement): MeasurementFeature {
   }
 
   function renderSessionBrowser(): void {
+    if (rowPress.defer(renderSessionBrowser)) return
     updateSortControls()
     const days = catalogDays(catalogEntries)
     updateDayOptions(days)
@@ -321,15 +325,13 @@ export function mountMeasurement(root: HTMLElement): MeasurementFeature {
     sessionPage = Math.min(Math.max(1, sessionPage), totalPages)
     const start = (sessionPage - 1) * sessionPageSize
     const visible = filtered.slice(start, start + sessionPageSize)
-    const active = doc.activeElement as HTMLElement | null
-    const focusedChoice = active && rowsBody.contains(active) ? active.closest<HTMLButtonElement>("[data-session-choice]")?.dataset.sessionChoice : undefined
-    rowsBody.innerHTML = visible.map((entry) => {
+    renderRows(visible.map((entry) => {
       const measured = Boolean(entry.gateway)
       const reduction = catalogReduction(entry)
       const title = entry.title || (entry.id ? "Untitled session" : "Unattributed requests")
       const provider = providerLabel(entry)
       const providerNote = providerDetail(entry)
-      return `<tr class="session-browser-row${measured ? " measured" : " unmeasured"}${entry.id === selectedSession ? " selected" : ""}">
+      return `<tr data-session-row="${escape(entry.id)}" class="session-browser-row${measured ? " measured" : " unmeasured"}${entry.id === selectedSession ? " selected" : ""}">
         <td><button class="session-browser-choice" type="button" data-session-choice="${escape(entry.id)}" aria-pressed="${entry.id === selectedSession}"${measured ? "" : ' aria-disabled="true"'} title="${escape(entry.title || entry.id || "Unattributed requests")}"><span class="session-browser-title">${escape(title)}</span><span class="session-browser-meta"><code translate="no">${escape(entry.id || "Unattributed requests")}</code>${entry.project ? ` · ${escape(entry.project)}` : ""}</span></button></td>
         <td><span class="session-browser-time">${escape(sessionDayLabel(entry.created_at))}</span><span class="session-browser-sub">last ${escape(relativeTime(entry.updated_at))}</span></td>
         <td><span class="session-browser-provider">${escape(provider)}</span>${providerNote ? `<span class="session-browser-sub">${escape(providerNote)}</span>` : ""}</td>
@@ -337,10 +339,7 @@ export function mountMeasurement(root: HTMLElement): MeasurementFeature {
         <td class="number">${measured ? escape(percentage(reduction)) : "—"}</td>
         <td><div class="session-browser-status">${pill(stateLabel(entry), stateTone(entry))}<span class="session-browser-badge ${measured ? "measured" : "unmeasured"}">${measured ? "Measured" : "No gateway data"}</span></div></td>
       </tr>`
-    }).join("")
-    if (focusedChoice !== undefined) {
-      [...rowsBody.querySelectorAll<HTMLButtonElement>("[data-session-choice]")].find((button) => button.dataset.sessionChoice === focusedChoice)?.focus({ preventScroll: true })
-    }
+    }).join(""))
     emptyBrowser.hidden = filtered.length > 0
     tableScroll.hidden = filtered.length === 0
     const total = catalogEntries.length
@@ -487,6 +486,7 @@ export function mountMeasurement(root: HTMLElement): MeasurementFeature {
 
   interface TraceFocus {
     inspect?: string
+    pageAction?: string
     more: boolean
     requestId?: string
     summary: boolean
@@ -497,6 +497,7 @@ export function mountMeasurement(root: HTMLElement): MeasurementFeature {
     if (!active || !trace.contains(active)) return null
     return {
       inspect: active.closest<HTMLElement>("[data-inspect-request]")?.dataset.inspectRequest,
+      pageAction: active.closest<HTMLElement>("[data-request-page]")?.dataset.requestPage,
       more: Boolean(active.closest("[data-trace-more]")),
       requestId: active.closest<HTMLDetailsElement>("details[data-request-id]")?.dataset.requestId,
       summary: Boolean(active.closest("summary")),
@@ -507,6 +508,7 @@ export function mountMeasurement(root: HTMLElement): MeasurementFeature {
     if (!focus) return
     let target: HTMLElement | null = null
     if (focus.inspect) target = [...trace.querySelectorAll<HTMLElement>("[data-inspect-request]")].find((element) => element.dataset.inspectRequest === focus.inspect) ?? null
+    else if (focus.pageAction) target = trace.querySelector<HTMLElement>(`[data-request-page="${focus.pageAction}"]`)
     else if (focus.more) target = trace.querySelector<HTMLElement>("[data-trace-more]")
     else if (focus.requestId) {
       const details = [...trace.querySelectorAll<HTMLDetailsElement>("details[data-request-id]")].find((element) => element.dataset.requestId === focus.requestId)
@@ -516,7 +518,7 @@ export function mountMeasurement(root: HTMLElement): MeasurementFeature {
   }
 
   function renderTrace(): void {
-    if (!state?.snapshot) return
+    if (!state?.snapshot || tracePress.defer(renderTrace)) return
     const snapshot = state.snapshot
     const session = selected(snapshot)
     if (!session) {
@@ -712,7 +714,12 @@ export function mountMeasurement(root: HTMLElement): MeasurementFeature {
   updateSortControls()
 
   return {
-    destroy() { inspector.destroy(); requestPages.destroy() },
+    destroy() {
+      rowPress.destroy()
+      tracePress.destroy()
+      inspector.destroy()
+      requestPages.destroy()
+    },
     render(nextState) {
       state = nextState
       const snapshot = nextState.snapshot

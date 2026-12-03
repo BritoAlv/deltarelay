@@ -937,6 +937,18 @@
   }
   .topbar .icon-button { width: 30px; }
   .topbar .topbar-refresh { padding-inline: 11px; }
+  .refresh-button-icon { display: grid; }
+  .refresh-button-icon > :last-child { display: none; }
+  .refresh-button-label { display: grid; }
+  .refresh-button-label > span { grid-area: 1 / 1; }
+  .refresh-button-label > :last-child,
+  .topbar-refresh[aria-busy="true"] .refresh-button-label > :first-child { visibility: hidden; }
+  .topbar-refresh[aria-busy="true"] { color: var(--accent); }
+  .topbar-refresh[aria-busy="true"] .refresh-button-label > :last-child { visibility: visible; }
+  @media (prefers-reduced-motion: reduce) {
+    .topbar-refresh[aria-busy="true"] .refresh-button-icon > :first-child { display: none; }
+    .topbar-refresh[aria-busy="true"] .refresh-button-icon > :last-child { display: block; }
+  }
 
   .theme-popover { display: none; position: relative; }
   .theme-popover > summary {
@@ -2137,6 +2149,7 @@
   .component-status.working { color: var(--chart-reuse); }
   .component-actions { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
   .component-actions .button { height: 28px; padding: 0 7px; font-size: 10.5px; white-space: nowrap; }
+  .component-actions .button[aria-disabled="true"] { color: var(--muted); cursor: default; }
   .component-action-note { margin-left: auto; color: var(--subtle); font-size: 10px; text-align: right; }
   @media (pointer: coarse) {
     .component-actions .button { min-height: 40px; }

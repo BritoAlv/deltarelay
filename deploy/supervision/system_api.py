@@ -40,7 +40,10 @@ def availability(snapshot, *, pending_stop, dashboard_enabled):
     for node in topology['nodes']:
         target = node['id']
         for action in node['actions']:
-            if action == 'stop' and target == 'remote':
+            if target == 'vscode' and action == 'open':
+                # The configured editor is launched independently of service recovery.
+                reason = 'operation_in_progress' if stopping else ''
+            elif action == 'stop' and target == 'remote':
                 reason = 'operation_in_progress' if stopping else ''
             elif target == 'dashboard' and not dashboard_enabled:
                 reason = 'dashboard_disabled'

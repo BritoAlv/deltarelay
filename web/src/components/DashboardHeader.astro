@@ -38,7 +38,10 @@ const id = (name: string) => `${idPrefix}${name}`
     </details>
     <div class="topbar-buttons">
       <button class="icon-button" id={id("pause-button")} type="button" aria-label="Pause automatic refresh" aria-pressed="false" title="Pause automatic refresh"><Icon name="pause" size={17} /></button>
-      <button class="button button-secondary topbar-refresh" id={id("refresh-button")} type="button"><Icon name="refresh" size={16} /><span class="button-label">Refresh</span></button>
+      <button class="button button-secondary topbar-refresh" id={id("refresh-button")} type="button" aria-label="Refresh status" title="Refresh status">
+        <span class="refresh-button-icon"><Icon name="refresh" size={16} /><Icon name="clock" size={16} /></span>
+        <span class="button-label refresh-button-label" aria-hidden="true"><span>Refresh</span><span>Updating…</span></span>
+      </button>
     </div>
   </div>
 </header>

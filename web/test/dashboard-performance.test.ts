@@ -22,7 +22,7 @@ async function until(condition: () => boolean) {
 test("unchanged chart data preserves DOM; view, data and size changes redraw it", async () => {
   const page = openPage()
   const snapshot = makeSnapshot()
-  const state: DashboardViewState = { snapshot, stale: false, paused: false, busy: false, error: "", system: null, host: "" }
+  const state: DashboardViewState = { snapshot, stale: false, paused: false, error: "", system: null, host: "" }
   const root = page.document.getElementById("traffic-panel")!
   const feature = mountTraffic(root)
   try {
@@ -31,7 +31,7 @@ test("unchanged chart data preserves DOM; view, data and size changes redraw it"
     const chart = page.document.getElementById("traffic-chart")!
     const svg = chart.firstElementChild
     assert.ok(svg)
-    feature.render({ ...state, busy: true }, structuredClone(overview))
+    feature.render({ ...state, stale: true }, structuredClone(overview))
     feature.render({ ...state, paused: true }, structuredClone(overview))
     assert.equal(chart.firstElementChild, svg, "status updates must not replace chart nodes")
     page.document.getElementById("chart-view-trends")!.click()
@@ -130,6 +130,36 @@ test("overview renders a compact range summary without needing request history",
 })
 
 for (const name of ["sessions", "measurement"] as const) {
+  test(`${name} patches updated session data without replacing or blurring its button`, async () => {
+    const page = openPage(name)
+    const snapshot = makeSnapshot()
+    page.setFetch((input) => input.startsWith("/api/opencode/sessions")
+      ? json({ version: 1, checked_at: snapshot.collected_at, sessions: [], truncated: false, stale: false })
+      : json(snapshot))
+    const app = name === "sessions"
+      ? startDashboard(page.document, { autoStart: false })
+      : startMeasurementPage(page.document, { autoStart: false })
+    try {
+      await app.refresh()
+      const doc = page.document
+      const selector = name === "sessions" ? "button[data-session-id]" : "button[data-session-choice]"
+      if (name === "measurement") doc.getElementById("measurement-session-trigger")!.click()
+      const button = doc.querySelectorAll<HTMLButtonElement>(selector)[2]!
+      const row = button.closest("tr")!
+      const session = snapshot.history.sessions.find(({ id }) => id === row.dataset.sessionRow)!
+      session.requests++
+      session.updated_at = snapshot.collected_at
+      button.focus()
+      await app.refresh()
+      assert.equal(row.querySelector(selector), button)
+      assert.equal(doc.activeElement, button)
+      assert.equal(row.cells[name === "sessions" ? 4 : 3]!.textContent, session.requests.toLocaleString())
+    } finally {
+      app.destroy()
+      await page.close()
+    }
+  })
+
   test(`${name} pages through requests without loading all history or claiming pagination is data loss`, async () => {
     const page = openPage(name)
     const snapshot = makeSnapshot()

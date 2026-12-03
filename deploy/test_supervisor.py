@@ -783,6 +783,23 @@ class SupervisorTest(unittest.TestCase):
             with self.assertRaisesRegex(control.ControlError, 'invalid_action'):
                 configured.submit(value)
 
+    def test_versioned_editor_launch_stays_available_during_service_recovery(self):
+        self.config['vscode'] = {'open_command': ['/usr/bin/code', str(self.root)]}
+        subject = self.supervisor()
+        subject.state.update_recovery(busy=True, phase='connecting_tunnel')
+        request = {'component': 'vscode', 'action': 'open', 'request_id': 'a' * 32}
+        with patch.object(subject.processes, 'open_editor') as open_editor:
+            rules = subject.system_status()['action_availability']
+            self.assertTrue(rules['vscode']['open']['available'])
+            self.assertFalse(rules['all']['start']['available'])
+            operation = subject.submit_system_action(request)
+            self.assertEqual(subject.submit_system_action(request), operation)
+            open_editor.assert_called_once_with(subject.config['vscode'])
+            subject.pending_stop = ('b' * 16, 'all', 'c' * 32)
+            self.assertFalse(subject.system_status()['action_availability']['vscode']['open']['available'])
+            with self.assertRaisesRegex(control.ControlError, 'operation_in_progress'):
+                subject.submit_system_action({**request, 'request_id': 'd' * 32})
+
     def test_vscode_is_never_a_lifecycle_or_system_start_target_even_when_configured(self):
         self.config['vscode'] = {'open_command': ['/usr/bin/code', str(self.root)]}
         subject = self.supervisor()
