@@ -2117,6 +2117,7 @@
   .components-panel th:first-child, .components-panel td:first-child { position: sticky; left: 0; z-index: 1; padding-left: 14px; background: var(--surface); }
   .components-panel thead th:first-child { z-index: 2; }
   .components-panel th:last-child { text-align: right; }
+  .components-panel td:last-child { padding-block: 8px; vertical-align: middle; }
   .components-panel tbody tr:hover td:first-child { background: color-mix(in srgb, var(--accent) 2.5%, var(--surface)); }
   .component-name { display: flex; align-items: center; gap: 9px; width: 100%; min-width: 0; min-height: 40px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--text); font: inherit; font-weight: 550; text-align: left; cursor: pointer; }
   .component-name [data-component-label] { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -2134,7 +2135,7 @@
   .component-status.warning { color: var(--warning); }
   .component-status.bad { color: var(--danger); }
   .component-status.working { color: var(--chart-reuse); }
-  .component-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 4px; }
+  .component-actions { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
   .component-actions .button { height: 28px; padding: 0 7px; font-size: 10.5px; white-space: nowrap; }
   .component-action-note { margin-left: auto; color: var(--subtle); font-size: 10px; text-align: right; }
   @media (pointer: coarse) {
@@ -2464,6 +2465,8 @@
     .primary-stat .stat-value { font-size: 28px; }
     .sessions-panel .number,
     .sessions-panel .reduction-cell { font-size: 9.5px; }
+    /* Let the full action group scroll into view on the narrowest screens. */
+    .components-panel th:first-child, .components-panel td:first-child { position: static; }
   }
 
   /* ------------------------------------------------------------- sorting -- */
