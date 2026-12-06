@@ -162,11 +162,12 @@ func TestStateHistoryRequiresSupervisorConfiguration(t *testing.T) {
 }
 
 func TestHistoryQueryCanonicalization(t *testing.T) {
-	query, ok := historyQuery("end=200&bucket=10&start=100")
-	if !ok || query != "bucket=10&end=200&start=100" {
-		t.Fatalf("unexpected canonical query: %q %v", query, ok)
+	params, ok := parseHistoryQuery("end=200&bucket=10&start=100")
+	if !ok || params.canonical != "bucket=10&end=200&start=100" ||
+		params.start != 100 || params.end != 200 || params.bucket != 10 {
+		t.Fatalf("unexpected canonical query: %+v %v", params, ok)
 	}
-	if _, ok := historyQuery("start=100&end=200&bucket=10&start=101"); ok {
+	if _, ok := parseHistoryQuery("start=100&end=200&bucket=10&start=101"); ok {
 		t.Fatal("duplicate parameter accepted")
 	}
 }

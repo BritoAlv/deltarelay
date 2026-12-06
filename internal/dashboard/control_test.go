@@ -100,6 +100,58 @@ func TestSystemControlsSurviveGatewayOutageAndRejectCrossSiteWrites(t *testing.T
 	}
 }
 
+func TestVersionedSystemStatusPreservesTheSupervisorGoAccountIdentity(t *testing.T) {
+	accountID := strings.Repeat("a", 32)
+	var base map[string]any
+	if err := json.Unmarshal(contracts.Read(t, "supervisor-v2.json"), &base); err != nil {
+		t.Fatal(err)
+	}
+	enabled := map[string]any{"available": true, "reason": "", "confirmation_required": false}
+	confirmed := map[string]any{"available": true, "reason": "", "confirmation_required": true}
+	base["contract_version"] = 1
+	base["connection"] = "connected"
+	base["system_connected"] = true
+	base["dashboard_enabled"] = true
+	base["settings_availability"] = map[string]any{"auto_reconnect": enabled, "auto_wake": enabled}
+	base["action_availability"] = map[string]any{"all": map[string]any{"start": confirmed, "stop": confirmed}}
+	base["go_accounts"] = []any{map[string]any{
+		"id": accountID, "label": "Build key", "active": true, "state": "unavailable"}}
+	fixture, err := json.Marshal(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var statusCalls atomic.Int32
+	socket := unixServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		statusCalls.Add(1)
+		if r.URL.Path != "/status" || r.Method != http.MethodGet || r.Header.Get(systemVersionHeader) != "1" {
+			t.Errorf("unexpected supervisor request: %s %s version=%q", r.Method, r.URL.Path, r.Header.Get(systemVersionHeader))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(fixture)
+	}))
+	h, err := New(Config{GatewayURL: "http://127.0.0.1:1", LocalToken: "secret-gateway", ControlSocket: socket})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	request := httptest.NewRequest("GET", "http://127.0.0.1:8790/api/system", nil)
+	request.Header.Set(systemVersionHeader, "1")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, request)
+	var status SystemStatus
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &status) != nil {
+		t.Fatalf("versioned system status unavailable: %d %s", w.Code, w.Body)
+	}
+	if len(status.GoAccounts) != 1 || status.GoAccounts[0].ID != accountID ||
+		status.GoAccounts[0].Label != "Build key" || !status.GoAccounts[0].Active ||
+		status.GoAccounts[0].State != "unavailable" || status.GoAccounts[0].Allowance != nil {
+		t.Fatalf("supervisor identity not preserved: %s", w.Body)
+	}
+	if status.Go != nil || statusCalls.Load() != 1 {
+		t.Fatalf("unexpected usage fetch or passthrough: %s", w.Body)
+	}
+}
+
 func TestSystemWithoutSupervisorIsExplicitAndReadOnly(t *testing.T) {
 	h := newHandler(t, "http://127.0.0.1:1")
 	w := httptest.NewRecorder()

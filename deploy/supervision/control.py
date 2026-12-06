@@ -129,6 +129,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.reply(200, self.server.supervisor.history.query(start, end, bucket))
             except ValueError:
                 self.reply(400, {'error': 'invalid_request'})
+        elif self.path.split('?', 1)[0] == '/usage-history':
+            try:
+                parsed = urllib.parse.urlsplit(self.path)
+                start, end, bucket = parse_query(parsed.query)
+                self.reply(200, self.server.supervisor.usage_history.query(
+                    start, end, bucket,
+                    configured=self.server.supervisor.system_health.usage_configured))
+            except ValueError:
+                self.reply(400, {'error': 'invalid_request'})
         elif self.path.split('?', 1)[0] == '/journal':
             try:
                 query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query, keep_blank_values=True, strict_parsing=True)

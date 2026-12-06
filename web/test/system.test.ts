@@ -93,6 +93,7 @@ test("control snapshots validate per-key Go usage and isolated failures", () => 
   assert.equal(validate([]), true)
   assert.equal(validate([account, { ...account, label: "Saved account", active: false }]), true)
   assert.equal(validate([{ ...account, id: "a".repeat(32) }]), true)
+  assert.equal(validate([{ id: "b".repeat(32), label: "Live key", active: true, state: "unavailable" }]), true)
   for (const state of ["unavailable", "invalid_key", "forbidden"]) {
     assert.equal(validate([{ label: "Saved", active: false, state }]), true)
   }

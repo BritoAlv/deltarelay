@@ -31,6 +31,7 @@ from .probes import RelayProbe
 from .recovery import RecoveryPolicy
 from .state import SupervisorState, save_json, stamp
 from .state_history import StateHistory, classify
+from .usage_history import UsageHistory, load_scope
 from .onboarding import RemoteSetup
 from .contracts import Observation
 from .coordinator import Coordinator
@@ -103,7 +104,20 @@ class Supervisor:
                          if 'remote' in self.config else None)
         metadata = self.provider.metadata if self.provider else {'id': 'unconfigured', 'label': 'Remote host not set up', 'capabilities': []}
         self.state = SupervisorState(self.config, settings, metadata, journal=self.journal)
-        self.system_health = SystemHealth(self.config, self.stop)
+        self.usage_history = UsageHistory(self.directory / 'usage-history.jsonl', journal=self.journal)
+        create_scope = (not self.usage_history.unreadable and
+                        not any(accounts for _, accounts in self.usage_history.samples))
+        try:
+            self.usage_scope = load_scope(self.directory, create=create_scope)
+        except ValueError:
+            if create_scope:
+                self.journal.write('error', 'Usage account scope is unavailable or invalid; stable usage-history account IDs cannot be maintained.')
+            else:
+                self.journal.write('error', 'Usage history exists or could not be inspected, and its private account scope is unavailable; refusing to re-key stored accounts.')
+            self.journal.close()
+            raise ControlError('invalid_usage_scope') from None
+        self.system_health = SystemHealth(self.config, self.stop, usage_history=self.usage_history,
+                                          scope=self.usage_scope)
         self.setup = RemoteSetup(self.config, self.directory, self.journal, self.cancel)
         self.processes = processes or ProcessManager(self.config, self.root, self.directory,
                                                      self.state, self.stop, clock=self.clock, journal=self.journal)
@@ -173,9 +187,13 @@ class Supervisor:
             enabled = self.state.dashboard_is_enabled()
             actions, settings = availability(status, pending_stop=self.pending_stop is not None,
                                              dashboard_enabled=enabled)
-            return dict(status, contract_version=SYSTEM_VERSION, connection=connection_state(status),
-                        dashboard_enabled=enabled, action_availability=actions, settings_availability=settings,
-                        last_operation=self.state.operation_copy())
+            result = dict(status, contract_version=SYSTEM_VERSION, connection=connection_state(status),
+                          dashboard_enabled=enabled, action_availability=actions, settings_availability=settings,
+                          last_operation=self.state.operation_copy())
+        identity = self.system_health.active_account_identity()
+        if identity is not None:
+            result['go_accounts'] = [identity]
+        return result
 
     def system_settings(self):
         status = self.system_status()
@@ -245,6 +263,7 @@ class Supervisor:
             if thread and thread is not threading.current_thread():
                 thread.join(timeout=10)
         self.history.close()
+        self.usage_history.close()
         self.journal.close()
 
     def persist_intent(self, intent, *, stopping=False):

@@ -518,6 +518,24 @@ are invalid, the map reports the actual blocker instead of bypassing it.
   contains no commands, paths, credentials, or probe output. A missing heartbeat
   gap is recorded as **off**; a previously observed state is never extended
   across a period when the supervisor was not running.
+- The supervisor also appends successful OpenCode allowance observations to a
+  private `usage-history.jsonl` (mode 600) so the dashboard can chart rolling,
+  weekly, and monthly consumption over time. History accrues only when the
+  existing usage collector already runs for a System/Health read; there is no
+  timer, background poll, or extra provider request, and periods without a
+  successful observation stay uncovered rather than being filled in. Each line
+  stores the observation time, an opaque per-install account ID, the display
+  label and active flag, and each window's percent/limited/reset time. API keys,
+  credential/workspace identifiers, provider error text, and response bodies are
+  never stored. The opaque ID scope lives in a separate private `usage-scope`
+  file so IDs stay stable across supervisor restarts and old history stays
+  attached to the same account. If history already holds account observations
+  (or its file cannot be inspected) and that scope file is missing or invalid,
+  the supervisor fails closed instead of silently re-keying stored accounts. `GET /api/system/usage-history` exposes only the
+  bounded version 1 aggregate with the same `start`, `end`, and `bucket`
+  grammar, span, and bucket limits as state history. A standalone dashboard that
+  fetches usage directly has no supervisor store, so usage history requires the
+  managed supervisor, consistent with state history.
 - Stale supervisor status disables lifecycle actions and marks observed evidence
   stale. Manual refresh still works. An unavailable dashboard→supervisor edge
   does not make an otherwise reachable relay look healthy.

@@ -3,7 +3,6 @@
 import copy
 from pathlib import Path
 import re
-import secrets
 import threading
 import time
 
@@ -12,12 +11,17 @@ from remote_provider import ProviderError, run_command, strict_json
 from .config import local_cli
 from .state import stamp
 from .system_api import SYSTEM_VERSION, connection_state
+from .usage_history import ACCOUNT_ID, MAX_LABEL_POINTS, clean_label, new_scope, valid_scope
 
 
 class SystemHealth:
     intervals = {'gateway': 5, 'auth': 10, 'usage': 30}
 
-    def __init__(self, config, stop):
+    def __init__(self, config, stop, *, usage_history=None, scope=None):
+        if scope is not None and not valid_scope(scope):
+            raise ValueError('invalid account scope')
+        if usage_history is not None and scope is None:
+            raise ValueError('usage history requires a persisted account scope')
         binary = local_cli(config) or str(Path(__file__).resolve().parents[2] / 'bin/deltarelay')
         prefix = [binary, 'system-health', '--source']
         self.commands = {
@@ -27,8 +31,10 @@ class SystemHealth:
         service = dashboard_option(dashboard, 'opencode-service-file', config.get('opencode_service_file', ''))
         if service:
             integration = dashboard_option(dashboard, 'auth-integration', 'openai')
-            options = ['--opencode-service-file', service, '--auth-integration', integration, '--account-scope', secrets.token_hex(16)]
+            options = ['--opencode-service-file', service, '--auth-integration', integration,
+                       '--account-scope', scope if scope is not None else new_scope()]
             self.commands.update({source: [*prefix, source, *options] for source in ('auth', 'usage')})
+        self.usage_history = usage_history
         self.stop = stop
         self.lock = threading.Lock()
         self.pending = {}
@@ -72,6 +78,8 @@ class SystemHealth:
             previous = self.cache[source]['value']
             if result is not None:
                 if source == 'usage':
+                    if self.usage_history is not None:
+                        self.usage_history.observe(result)
                     keys = result.pop('cache_keys', {})
                     old = {account['id']: account for account in ((previous or {}).get('accounts') or [])}
                     for account in result.get('accounts') or []:
@@ -128,6 +136,28 @@ class SystemHealth:
             'diagnostics': dict(gateway, snapshot=diagnostics), 'auth': auth_value,
             'go_usage': dict(usage, allowance=allowance, accounts=accounts),
         }
+
+    def active_account_identity(self):
+        with self.lock:
+            value = self.cache['usage']['value']
+            accounts = value.get('accounts') if isinstance(value, dict) else None
+            if not isinstance(accounts, list):
+                return None
+            for account in accounts:
+                if not isinstance(account, dict) or account.get('active') is not True:
+                    continue
+                identifier = account.get('id')
+                label = clean_label(account.get('label'))
+                if (isinstance(identifier, str) and ACCOUNT_ID.fullmatch(identifier) is not None
+                        and 1 <= len(label) <= MAX_LABEL_POINTS):
+                    return {'id': identifier, 'label': label, 'active': True, 'state': 'unavailable'}
+                return None
+        return None
+
+    @property
+    def usage_configured(self):
+        """Whether the existing managed usage collector is available."""
+        return 'usage' in self.commands
 
 
 def dashboard_option(command, name, default):

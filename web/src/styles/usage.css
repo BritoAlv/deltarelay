@@ -81,6 +81,111 @@
   .usage-chart-empty-label { font: 13px ui-sans-serif, sans-serif; fill: var(--muted); }
   .usage-tooltip-note { margin: 6px 0 0; color: var(--subtle); font-size: 11px; line-height: 1.55; }
   .overview-model-usage .panel-bottom { margin-top: 0; }
+  #overview > .overview-go-allowance { grid-column: 1 / -1; }
+  .overview-go-allowance { min-width: 0; margin: 20px 0; overflow: hidden; }
+  .overview-go-allowance .panel-bottom { margin-top: 0; }
+  .overview-go-allowance .panel-bottom > span:first-child { display: block; }
+  .overview-go-allowance .panel-bottom > span:first-child svg { display: inline-block; margin-right: 4px; vertical-align: -2px; }
+  .overview-go-allowance .panel-bottom a { color: var(--muted); text-decoration: underline; text-underline-offset: 2px; }
+  .overview-go-allowance .panel-bottom a:hover { color: var(--accent); }
+  .overview-go-allowance .panel-bottom > span:first-child a { white-space: nowrap; }
+  .go-allowance-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px 18px; padding: 16px 20px 0; }
+  .go-allowance-head-copy { min-width: 0; }
+  .go-allowance-head h2 { font-size: 14px; }
+  .go-allowance-head p { margin-top: 3px; color: var(--subtle); font-size: 11px; line-height: 1.55; }
+  .go-allowance-head-actions { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: flex-start; justify-content: flex-end; gap: 8px; }
+  .go-allowance-accounts { min-width: 0; max-width: 300px; }
+  .overview-go-allowance .provider-account-chooser { max-width: 300px; margin: 0; }
+  .overview-go-allowance .provider-account-trigger { min-height: 30px; padding: 4px 8px; font-size: 11px; }
+  .overview-go-allowance .provider-account-options { margin-top: 5px; padding: 4px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-raised); }
+  .overview-go-allowance .provider-account-option { min-height: 36px; font-size: 11px; }
+  .go-allowance-account-summary { display: flex; align-items: baseline; gap: 5px; min-width: 0; }
+  .go-allowance-account-summary strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; }
+  .go-allowance-account-prefix { flex: none; color: var(--subtle); font-size: 9px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
+  .go-allowance-account-static { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 7px; min-width: 0; max-width: 300px; font-size: 11px; }
+  .go-allowance-account-static strong { min-width: 0; max-width: 100%; overflow-wrap: anywhere; font-weight: 550; }
+  .go-allowance-saved-marker { display: inline-flex; align-items: center; padding: 2px 5px; border: 1px solid var(--border-strong); border-radius: 3px; color: var(--muted); font-size: 9px; font-weight: 600; line-height: 1.4; white-space: nowrap; }
+  .go-allowance-summary { padding: 14px 20px 0; }
+  .go-allowance-summary-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 5px 14px; }
+  .go-allowance-summary-head h3 { color: var(--subtle); font-size: 9.5px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; }
+  .go-allowance-summary-head p { color: var(--subtle); font-size: 10px; line-height: 1.5; }
+  .go-allowance-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 8px; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+  .go-allowance-tile { min-width: 0; padding: 10px 12px 11px; border-left: 1px solid var(--border); }
+  .go-allowance-tile:first-child { border-left: 0; }
+  .go-allowance-tile-label { display: flex; align-items: baseline; gap: 5px; color: var(--subtle); font-size: 9.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
+  .go-allowance-tile-label small { color: var(--subtle); font-size: 9px; font-weight: 400; letter-spacing: 0; text-transform: none; }
+  .go-allowance-tile > strong { display: block; margin-top: 4px; color: var(--text); font-size: clamp(20px, 2vw, 28px); font-weight: 600; letter-spacing: -.035em; line-height: 1.15; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .go-allowance-tile > span:last-child { display: block; min-height: 15px; margin-top: 1px; color: var(--muted); font-size: 10px; line-height: 1.45; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .go-allowance-coverage { margin: 9px 20px 0; color: var(--subtle); font-size: 10.5px; line-height: 1.55; }
+  .go-allowance-coverage strong { color: var(--muted); font-weight: 550; }
+  .go-allowance-notice { margin: 10px 20px 0; padding: 7px 9px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--muted) 4%, transparent); color: var(--muted); font-size: 10.5px; line-height: 1.55; overflow-wrap: anywhere; }
+  .go-allowance-notice.warning { background: color-mix(in srgb, var(--warning) 5%, transparent); }
+  .go-allowance-notice p + p { margin-top: 4px; }
+  .go-allowance-notice strong { color: var(--text); font-weight: 600; }
+  .go-allowance-notice p.is-warning { color: var(--warning); }
+  .go-allowance-notice p.is-warning strong { color: var(--warning); }
+  .go-allowance-notice a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+  .go-allowance-chart-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 16px; padding: 14px 20px 0; }
+  .go-allowance-chart-copy { min-width: 0; }
+  .go-allowance-chart-head h3 { font-size: 12px; font-weight: 600; }
+  .go-allowance-chart-head p { max-width: 76ch; margin-top: 2px; color: var(--subtle); font-size: 10.5px; line-height: 1.55; }
+  .go-allowance-controls { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 5px; }
+  .go-allowance-controls .chart-view-toggle { height: 30px; }
+  .go-allowance-controls .chart-view-button { font-size: 10.5px; }
+  .go-allowance-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 8px 20px 0; color: var(--muted); font-size: 10px; }
+  .go-allowance-legend-item { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+  .go-allowance-swatch { display: inline-block; width: 16px; height: 0; border-top: 2px solid var(--accent); }
+  .go-allowance-swatch.weekly { border-top-color: var(--chart-reuse); border-top-style: dashed; }
+  .go-allowance-swatch.monthly { border-top-color: var(--usage-model-2); border-top-style: dotted; }
+  .go-allowance-legend[data-view="cumulative"] .go-allowance-swatch.weekly,
+  .go-allowance-legend[data-view="cumulative"] .go-allowance-swatch.monthly { border-top-style: solid; }
+  .go-allowance-ref { display: inline-block; width: 16px; height: 0; border-top: 1px dashed var(--border-strong); }
+  .go-allowance-gap-key { display: inline-block; width: 14px; height: 9px; border: 1px solid var(--border-strong); background: repeating-linear-gradient(45deg, var(--border-strong) 0 1px, transparent 1px 4px); }
+  .go-allowance-glyph { display: inline-block; color: var(--warning); font-size: 11px; line-height: 1; }
+  .go-allowance-glyph.reset { color: var(--muted); }
+  .overview-go-allowance .go-allowance-chart-frame { margin: 6px 20px 0 8px; }
+  .go-allowance-chart { height: 248px; }
+  .go-allowance-chart:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+  .go-allowance-chart svg { display: block; width: 100%; height: 100%; overflow: visible; }
+  .go-allowance-band { fill: url(#go-allowance-hatch); }
+  .go-allowance-band-edge { stroke: var(--border-strong); stroke-width: 1; stroke-dasharray: 3 4; }
+  .go-allowance-band-label { font: 9px var(--mono); fill: var(--muted); }
+  .go-allowance-limit { stroke: var(--border-strong); stroke-width: 1; stroke-dasharray: 4 4; }
+  .go-allowance-limit-label { font: 9px var(--mono); fill: var(--muted); font-variant-numeric: tabular-nums; paint-order: stroke; stroke: var(--surface); stroke-width: 3px; stroke-linejoin: round; }
+  .go-allowance-cursor { stroke: var(--border-strong); stroke-width: 1; stroke-dasharray: 2 3; pointer-events: none; }
+  .go-allowance-series { fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+  .go-allowance-series.rolling { stroke: var(--accent); }
+  .go-allowance-series.weekly { stroke: var(--chart-reuse); stroke-dasharray: 5 3; }
+  .go-allowance-series.monthly { stroke: var(--usage-model-2); stroke-dasharray: 2 3; }
+  .go-allowance-chart[data-view="cumulative"] .go-allowance-series.weekly,
+  .go-allowance-chart[data-view="cumulative"] .go-allowance-series.monthly { stroke-dasharray: none; }
+  .go-allowance-chart[data-view="cumulative"] .go-allowance-series.weekly { stroke-width: 1.55; }
+  .go-allowance-chart[data-view="cumulative"] .go-allowance-series.monthly { stroke-width: 1.25; }
+  .go-allowance-series.gap-connector { stroke-dasharray: 2 4; stroke-opacity: .55; }
+  .go-allowance-chart[data-view="cumulative"] .go-allowance-series.gap-connector { stroke-dasharray: 2 4; stroke-opacity: .55; }
+  .go-allowance-dot { stroke: var(--surface); stroke-width: 1.5; }
+  .go-allowance-dot.rolling { fill: var(--accent); }
+  .go-allowance-dot.weekly { fill: var(--chart-reuse); }
+  .go-allowance-dot.monthly { fill: var(--usage-model-2); }
+  .go-allowance-limit-dot { fill: var(--warning); stroke: var(--surface); stroke-width: 1.5; }
+  .go-allowance-reset-tick { stroke: var(--border-strong); stroke-width: 1; stroke-dasharray: 2 3; opacity: .55; }
+  .go-allowance-end-dot { stroke: var(--surface); stroke-width: 1.5; }
+  .go-allowance-end-dot.rolling { fill: var(--accent); }
+  .go-allowance-end-dot.weekly { fill: var(--chart-reuse); }
+  .go-allowance-end-dot.monthly { fill: var(--usage-model-2); }
+  .go-allowance-empty { font: 12px ui-sans-serif, sans-serif; fill: var(--muted); }
+  .go-allowance-chart-note { margin: 3px 20px 0; color: var(--subtle); font-size: 10px; line-height: 1.5; }
+  .overview-go-allowance .chart-placeholder strong { display: block; margin-bottom: 3px; color: var(--muted); font-weight: 550; }
+  .overview-go-allowance .chart-placeholder div > span { display: block; }
+  .overview-go-allowance .chart-tooltip { max-width: min(340px, calc(100% - 12px)); padding: 9px 11px; font-size: 10.5px; line-height: 1.5; }
+  .go-allowance-tooltip-rows { margin-top: 5px; }
+  .go-allowance-tooltip-row { display: grid; grid-template-columns: 48px minmax(0, 1fr); align-items: baseline; gap: 8px; padding: 3px 0; border-top: 1px solid color-mix(in srgb, var(--border) 74%, transparent); }
+  .go-allowance-tooltip-window { color: var(--muted); font-size: 10px; }
+  .go-allowance-tooltip-value { min-width: 0; color: var(--text); font: 10px/1.55 var(--mono); font-variant-ligatures: none; font-variant-numeric: tabular-nums; text-align: right; overflow-wrap: anywhere; }
+  .go-allowance-tooltip-value b { font-weight: 600; }
+  .go-allowance-tooltip-gap { margin-top: 4px; color: var(--muted); font-size: 10px; line-height: 1.45; }
+  .go-allowance-tooltip-meta, .go-allowance-tooltip-note { margin-top: 5px; color: var(--subtle); font-size: 9.5px; line-height: 1.5; }
+  .go-allowance-tooltip-meta { color: var(--muted); }
   @media (max-width: 1050px) {
     .usage-headlines > div { padding: 0 16px; }
     .usage-headlines dd { font-size: 28px; }
@@ -107,5 +212,45 @@
     .usage-model-chip { max-width: 205px; }
     .usage-overview-chart-frame { margin-left: 3px; margin-right: 10px; }
     .usage-overview-chart { height: 200px; }
+    .go-allowance-head { flex-wrap: wrap; padding: 14px 14px 0; }
+    .go-allowance-head-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "status status" "accounts accounts"; width: 100%; align-items: start; gap: 6px; }
+    .go-allowance-head-actions > #go-allowance-status { grid-area: status; justify-self: end; }
+    .go-allowance-accounts { grid-area: accounts; max-width: none; }
+    .overview-go-allowance .provider-account-chooser { max-width: none; }
+    .overview-go-allowance .provider-account-trigger { min-height: 44px; }
+    .overview-go-allowance .provider-account-option { min-height: 44px; }
+    .go-allowance-account-static { max-width: none; }
+    .go-allowance-summary { padding: 12px 14px 0; }
+    .go-allowance-summary-head { align-items: flex-start; }
+    .go-allowance-summary-head p { font-size: 9.5px; }
+    .go-allowance-tile { padding: 9px 8px; }
+    .go-allowance-tile > strong { font-size: 20px; }
+    .go-allowance-coverage, .go-allowance-notice { margin-inline: 14px; }
+    .go-allowance-chart-head { padding: 12px 14px 0; }
+    .go-allowance-chart-head p { font-size: 10px; }
+    .go-allowance-controls { width: 100%; justify-content: flex-start; }
+    .go-allowance-controls .chart-view-toggle { height: auto; }
+    .go-allowance-controls .chart-view-button { min-height: 40px; }
+    .go-allowance-legend { padding: 7px 14px 0; gap: 4px 10px; }
+    .overview-go-allowance .go-allowance-chart-frame { margin: 4px 10px 0 3px; }
+    .go-allowance-chart { height: 208px; }
+    .go-allowance-chart-note { margin-inline: 14px; }
+    .overview-go-allowance .panel-bottom { padding: 9px 14px; }
+  }
+  @media (max-width: 520px) {
+    .go-allowance-tile { padding: 8px 6px; }
+    .go-allowance-tile > strong { letter-spacing: -.045em; }
+    .go-allowance-tile-label { font-size: 9px; }
+    .go-allowance-tile-label small { display: none; }
+    .go-allowance-tile > span:last-child { font-size: 9px; line-height: 1.4; }
+    .go-allowance-chart { height: 200px; }
+    .go-allowance-summary-head p { font-size: 9.5px; }
+    .go-allowance-legend { font-size: 9.5px; }
+    .overview-go-allowance .chart-tooltip { max-width: calc(100% - 8px); }
+    .overview-go-allowance .panel-bottom { flex-direction: column; align-items: flex-start; }
+  }
+  @media (max-width: 360px) {
+    .go-allowance-tile { padding: 8px 5px; }
+    .go-allowance-tile > strong { font-size: 17px; letter-spacing: -.045em; }
   }
 }

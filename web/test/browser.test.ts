@@ -5,7 +5,7 @@ import { startDashboard } from "../src/scripts/dashboard.js"
 import { startMeasurementPage } from "../src/scripts/measurement-page.js"
 import { startSystemStatus } from "../src/scripts/system.js"
 import { renderBrandStatus } from "../src/scripts/features/brand-status.js"
-import { makeOpenCodeSessions, makeSnapshot, makeSystemHistory, makeUsageSnapshot } from "./fixture.js"
+import { makeOpenCodeSessions, makeSnapshot, makeSystemHistory, makeUsageHistory, makeUsageSnapshot } from "./fixture.js"
 import { sessionCsv } from "../src/lib/csv.js"
 import { dateInputValue, presetRange, trafficData } from "../src/lib/traffic.js"
 import { usageFromSnapshot } from "../src/lib/usage.js"
@@ -133,6 +133,16 @@ function abortError(): Error {
   const error = new Error("aborted")
   error.name = "AbortError"
   return error
+}
+
+function emptyUsageHistory(url: string): Response {
+  const parsed = new URL(url, "http://127.0.0.1:8790")
+  return json(makeUsageHistory({
+    start: Number(parsed.searchParams.get("start")) * 1000,
+    end: Number(parsed.searchParams.get("end")) * 1000,
+    bucketSeconds: Number(parsed.searchParams.get("bucket")),
+    accounts: [],
+  }))
 }
 
 function setupStatus(overrides: Partial<SetupStatus> = {}): SetupStatus {
@@ -1257,6 +1267,7 @@ test("overview refresh renders stats and an accessible chart without session or 
       const parsed = new URL(url, "http://127.0.0.1:8790")
       return json(makeSystemHistory(Number(parsed.searchParams.get("start")), Number(parsed.searchParams.get("end")), Number(parsed.searchParams.get("bucket"))))
     }
+    if (url.startsWith("/api/system/usage-history?")) return emptyUsageHistory(url)
     throw new Error(`Unexpected URL ${url}`)
   })
   const dashboard = startDashboard(page.document, { autoStart: false })
@@ -1281,9 +1292,103 @@ test("overview refresh renders stats and an accessible chart without session or 
   assert.equal(doc.querySelector("#session-rows"), null)
   assert.equal(doc.querySelector("#system-summary"), null)
   assert.equal(doc.querySelector<HTMLButtonElement>("#refresh-button")?.disabled, false)
-  assert.deepEqual([...new Set(page.fetchCalls.map((call) => call.url.split("?")[0]))].sort(), ["/api/dashboard", "/api/system/history"])
+  assert.deepEqual([...new Set(page.fetchCalls.map((call) => call.url.split("?")[0]))].sort(), ["/api/dashboard", "/api/system/history", "/api/system/usage-history"])
   dashboard.destroy()
   await page.close()
+})
+
+test("overview names the cached supervisor active key when only saved key history exists", async () => {
+  const page = openPage()
+  const snapshot = makeSnapshot(now)
+  const enabled = { available: true, reason: "", confirmation_required: false }
+  const status = systemStatus({
+    contract_version: 1,
+    connection: "connected",
+    system_connected: true,
+    dashboard_enabled: true,
+    action_availability: { all: { start: { ...enabled, confirmation_required: true }, stop: { ...enabled, confirmation_required: true } } },
+    settings_availability: { auto_reconnect: enabled, auto_wake: enabled },
+    go_accounts: [{ id: "a".repeat(32), label: "Build key", active: true, state: "unavailable" }],
+  })
+  page.setFetch((url) => {
+    if (url === "/api/system") return json(status)
+    if (url.startsWith("/api/dashboard?")) return json(snapshot)
+    if (url.startsWith("/api/system/history?")) {
+      const parsed = new URL(url, "http://127.0.0.1:8790")
+      return json(makeSystemHistory(Number(parsed.searchParams.get("start")), Number(parsed.searchParams.get("end")), Number(parsed.searchParams.get("bucket"))))
+    }
+    if (url.startsWith("/api/system/usage-history?")) {
+      const parsed = new URL(url, "http://127.0.0.1:8790")
+      return json(makeUsageHistory({
+        start: Number(parsed.searchParams.get("start")) * 1_000,
+        end: Number(parsed.searchParams.get("end")) * 1_000,
+        bucketSeconds: Number(parsed.searchParams.get("bucket")),
+        accounts: [{ label: "Saved key", active: false, buckets: [{ samples: 1, seconds: 60 }] }],
+      }))
+    }
+    throw new Error(`Unexpected URL ${url}`)
+  })
+  const system = startSystemStatus(page.document, { autoStart: false, manageHeader: false })
+  const dashboard = startDashboard(page.document, { autoStart: false })
+  try {
+    await Promise.all([dashboard.refresh(), system.refresh()])
+    const notice = page.document.querySelector("#go-allowance-notice")!
+    await waitForText(notice, /Active key Build key has no recorded history/, "active key notice did not name the cached selection")
+    assert.match(notice.textContent ?? "", /Showing saved key Saved key/)
+    assert.equal(page.fetchCalls.filter((call) => call.url === "/api/system").length, 1)
+    assert.equal(page.fetchCalls.filter((call) => call.url.startsWith("/api/system/health")).length, 0)
+    assert.equal(page.fetchCalls.filter((call) => call.url.startsWith("/api/dashboard/usage")).length, 0)
+  } finally {
+    dashboard.destroy()
+    system.destroy()
+    await page.close()
+  }
+})
+
+test("overview records a fully observed historical Go allowance range without a stale-fetch warning", async () => {
+  const page = openPage()
+  const snapshot = makeSnapshot(now)
+  page.setFetch((url) => {
+    if (url.startsWith("/api/dashboard?")) return json(snapshot)
+    if (url.startsWith("/api/system/history?")) {
+      const parsed = new URL(url, "http://127.0.0.1:8790")
+      return json(makeSystemHistory(Number(parsed.searchParams.get("start")), Number(parsed.searchParams.get("end")), Number(parsed.searchParams.get("bucket"))))
+    }
+    if (url.startsWith("/api/system/usage-history?")) {
+      const parsed = new URL(url, "http://127.0.0.1:8790")
+      const start = Number(parsed.searchParams.get("start")) * 1_000
+      const end = Number(parsed.searchParams.get("end")) * 1_000
+      const bucketSeconds = Number(parsed.searchParams.get("bucket"))
+      const count = Math.max(1, Math.ceil((end - start) / (bucketSeconds * 1_000)))
+      return json(makeUsageHistory({
+        start,
+        end,
+        bucketSeconds,
+        sampleSeconds: 300,
+        generatedAt: end + 3_600_000,
+        accounts: [{
+          label: "Build key",
+          active: true,
+          buckets: Array.from({ length: count }, () => ({ samples: Math.max(1, Math.ceil(bucketSeconds / 300)), seconds: bucketSeconds })),
+        }],
+      }))
+    }
+    throw new Error(`Unexpected URL ${url}`)
+  })
+  const dashboard = startDashboard(page.document, { autoStart: false })
+  try {
+    await dashboard.refresh()
+    const status = page.document.querySelector("#go-allowance-status")
+    await waitForText(status, /Recorded/, "usage history did not load")
+    assert.equal(status?.textContent, "Recorded")
+    const notice = page.document.querySelector<HTMLElement>("#go-allowance-notice")!
+    assert.equal(notice.hidden, true)
+    assert.doesNotMatch(notice.textContent ?? "", /No recent usage fetch/)
+    assert.equal(notice.classList.contains("warning"), false)
+  } finally {
+    dashboard.destroy()
+    await page.close()
+  }
 })
 
 test("overview model usage chart stacks models, switches measure, and toggles a model", async () => {
@@ -1295,6 +1400,7 @@ test("overview model usage chart stacks models, switches measure, and toggles a 
       const parsed = new URL(url, "http://127.0.0.1:8790")
       return json(makeSystemHistory(Number(parsed.searchParams.get("start")), Number(parsed.searchParams.get("end")), Number(parsed.searchParams.get("bucket"))))
     }
+    if (url.startsWith("/api/system/usage-history?")) return emptyUsageHistory(url)
     throw new Error(`Unexpected URL ${url}`)
   })
   const dashboard = startDashboard(page.document, { autoStart: false })
@@ -1338,6 +1444,7 @@ test("overview model usage fetches the bucketed series for a paged snapshot", as
       const parsed = new URL(url, "http://127.0.0.1:8790")
       return json(makeSystemHistory(Number(parsed.searchParams.get("start")), Number(parsed.searchParams.get("end")), Number(parsed.searchParams.get("bucket"))))
     }
+    if (url.startsWith("/api/system/usage-history?")) return emptyUsageHistory(url)
     throw new Error(`Unexpected URL ${url}`)
   })
   const dashboard = startDashboard(page.document, { autoStart: false })

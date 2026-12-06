@@ -31,6 +31,7 @@ OFF_GAP_SECONDS = 30
 MAX_BUCKETS = 2000
 MAX_INTERVALS = 6000
 MAX_SPAN_SECONDS = 3660 * 86400
+MAX_QUERY_VALUE = 253402300799
 
 
 def stamp(seconds):
@@ -83,7 +84,7 @@ def parse_query(raw):
         if len(items) != 1 or not items[0].isascii() or not items[0].isdigit() or len(items[0]) > 16:
             raise ValueError('invalid query')
         value = int(items[0])
-        if value > 253402300799:
+        if value > MAX_QUERY_VALUE:
             raise ValueError('invalid query')
         values[key] = value
     start, end, bucket = values['start'], values['end'], values['bucket']

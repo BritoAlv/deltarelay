@@ -9,6 +9,7 @@ endpoints were sampled. Dates and IDs are fixed so tests do not depend on clocks
 | `supervisor-*.json`, `system-*.json` | Python supervisor snapshot; Go validation, enrichment, and serialization; TypeScript `isSystemStatus` and action routing |
 | `topology-v1.json` | Sanitized component/edge semantics; Go validation; TypeScript request/response direction and channel classification |
 | `state-history-*.json` | Python supervisor aggregate producer; Go bounded validation/proxy decoding; TypeScript `isSystemHistory` |
+| `usage-history-*.json` | Python supervisor usage-history producer/aggregate; Go bounded proxy decoding; TypeScript `isSystemUsageHistory` |
 | `provider-*.json` | Python executable-provider response consumer and bundled-provider request consumer; published-schema field/enum/limit parity |
 | `fingerprints.json` | Byte-exact JSON and SHA-256 goldens, checked against actual persisted request claims |
 
@@ -61,6 +62,20 @@ Active contract distinctions:
   true the intervals must also sum to the totals; when false they must only be a
   subset. Missing aggregates, unknown state keys, or inconsistent totals are
   rejected; unknown root fields are stripped at the Go boundary.
+- Usage history is version 1 with `ready`/`not_configured` states, fixed-point
+  x100 percentages (10500 is 105.00%), and totals/coverage equal to the bucket
+  sums. Buckets with zero samples carry zero consumption and null live fields;
+  observed buckets carry non-null levels, limits, and reset times. Coverage is
+  observation-capped, gaps stay uncovered, observed seconds cannot exceed
+  samples times `sample_seconds`, and samples per bucket/total are at most
+  1,000,000,000. Rolling, weekly, and monthly consumption is cumulative and may
+  exceed 100% while reset drops remain visible in levels; a strictly later
+  `resets_at` starts a new window whose consumption delta is the current
+  percent. Accounts are ordered active first, then by label code point, then
+  stable 32-hex IDs. The producer requires whole-second `start`/`end`
+  timestamps; the `start`, `end`, and `bucket` query values and the response
+  `bucket_seconds` share the 253402300799 bound. The dashboard proxy exposes
+  `GET|HEAD /api/system/usage-history` with only `start`, `end`, and `bucket`.
 - Counters are nonnegative integers. Encoded upload overhead can exceed raw body
   bytes; negative **calculated savings** are valid and remain separately tested.
 - The provider schema is not a runtime dependency. Tests extend the existing

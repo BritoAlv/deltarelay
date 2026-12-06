@@ -15,6 +15,7 @@ import { mountStats } from "./features/stats.js"
 import { mountSystemStates } from "./features/system-states.js"
 import { mountTraffic } from "./features/traffic.js"
 import { mountOverviewUsage } from "./features/overview-usage.js"
+import { mountGoAllowanceHistory } from "./features/go-allowance-history.js"
 import { healthBrandObservation, renderBrandStatus } from "./features/brand-status.js"
 
 export interface DashboardOptions {
@@ -81,7 +82,7 @@ export function startDashboard(doc: Document = document, options: DashboardOptio
   const header = mountHeader({
     doc,
     refreshNote,
-    onRefresh: () => { systemStates?.refresh(); void refresh() },
+    onRefresh: () => { systemStates?.refresh(); goAllowance?.refresh(); void refresh() },
     onPauseToggle: () => togglePause(),
     onHostChange: setHost,
   })
@@ -91,6 +92,8 @@ export function startDashboard(doc: Document = document, options: DashboardOptio
   const range = rangeRoot ? mountOverviewRange(rangeRoot, () => { render(); requestRefresh() }) : null
   const overviewUsageRoot = doc.getElementById("overview-model-usage")
   const overviewUsage = overviewUsageRoot ? mountOverviewUsage(overviewUsageRoot) : null
+  const goAllowanceRoot = doc.getElementById("overview-go-allowance")
+  const goAllowance = goAllowanceRoot ? mountGoAllowanceHistory(goAllowanceRoot) : null
   const sessions = sessionsRoot && dialog ? mountSessions(sessionsRoot, dialog, { onHostChange: setHost }) : null
   const health = healthRoot ? mountHealth(healthRoot, sharedHealth) : null
   const healthTimer = sharedHealth && autoStart ? view.setInterval(() => {
@@ -117,6 +120,12 @@ export function startDashboard(doc: Document = document, options: DashboardOptio
     }
   }
 
+  function activeGoAccount(): { id?: string; label: string } | undefined {
+    const accounts = state.health?.go_usage.accounts ?? state.system?.goAccounts ?? []
+    const account = accounts.find((item) => item.active)
+    return account ? { id: account.id, label: account.label } : undefined
+  }
+
   function render() {
     if (destroyed) return
     if (hostScoped && state.snapshot && state.host && !historyHosts(state.snapshot).includes(state.host)) {
@@ -138,6 +147,7 @@ export function startDashboard(doc: Document = document, options: DashboardOptio
     systemStates?.render(state.snapshot ? selectedRange ?? null : null, state.paused)
     sessions?.render(state)
     overviewUsage?.render(state.snapshot, selectedRange)
+    goAllowance?.render(state.snapshot, selectedRange ?? null, state.paused, activeGoAccount())
     health?.render(state)
     // On the overview, the sidebar count follows the selected period like the
     // Sessions card. Pages without a range fall back to the retained catalog.
@@ -224,6 +234,7 @@ export function startDashboard(doc: Document = document, options: DashboardOptio
       range?.destroy()
       sessions?.destroy()
       overviewUsage?.destroy()
+      goAllowance?.destroy()
     },
     get paused() { return state.paused },
   }

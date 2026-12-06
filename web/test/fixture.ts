@@ -1,4 +1,5 @@
 import { emptyTotals } from "../src/lib/metrics.js"
+import { usageHistoryWindows, type SystemUsageHistory, type UsageHistoryAccount, type UsageHistoryBucket, type UsageHistoryWindow, type UsageWindowPoint } from "../src/lib/usage-history.js"
 import type { OpenCodeSession, OpenCodeSessions, RelayRequest, Session, Snapshot, Traffic, TrafficBucket } from "../src/lib/types.js"
 
 function bucketAt(value: number, daily: boolean): number {
@@ -158,6 +159,124 @@ export function makeSystemHistory(startSeconds: number, endSeconds: number, buck
     current: { state, since: new Date(startSeconds * 1000).toISOString() },
     persistent: true,
     storage_error: false,
+  }
+}
+
+export interface UsageHistoryBucketSeed {
+  samples?: number
+  seconds?: number
+  consumedPercentX100?: Partial<Record<UsageHistoryWindow, number>>
+  levelPercentX100?: Partial<Record<UsageHistoryWindow, number | null>>
+  limited?: Partial<Record<UsageHistoryWindow, boolean>>
+  resetsAt?: Partial<Record<UsageHistoryWindow, string | null>>
+}
+
+export interface UsageHistoryAccountSeed {
+  id?: string
+  label: string
+  active?: boolean
+  buckets?: UsageHistoryBucketSeed[]
+}
+
+export interface UsageHistorySeed {
+  start: number
+  end: number
+  bucketSeconds?: number
+  sampleSeconds?: number
+  trackingSince?: number
+  generatedAt?: number
+  state?: "ready" | "not_configured"
+  persistent?: boolean
+  storageError?: boolean
+  accounts?: UsageHistoryAccountSeed[]
+}
+
+function compareText(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0
+}
+
+export function makeUsageHistory(seed: UsageHistorySeed): SystemUsageHistory {
+  const start = Math.floor(seed.start / 1000) * 1000
+  const end = Math.max(start + 1000, Math.floor(seed.end / 1000) * 1000)
+  const bucketSeconds = seed.bucketSeconds ?? 3600
+  const sampleSeconds = seed.sampleSeconds ?? 300
+  const bucketMs = bucketSeconds * 1000
+  const count = Math.max(1, Math.ceil((end - start) / bucketMs))
+  const emptyPoint = (): UsageWindowPoint => ({ consumed_percent_x100: 0, level_percent_x100: null, limited: null, resets_at: null })
+  const accounts: UsageHistoryAccount[] = (seed.state === "not_configured" ? [] : seed.accounts ?? []).map((account, accountIndex) => {
+    const id = account.id ?? (accountIndex + 1).toString(16).padStart(32, "0")
+    const buckets: UsageHistoryBucket[] = []
+    const consumed: Record<UsageHistoryWindow, number> = { rolling: 0, weekly: 0, monthly: 0 }
+    let observedSeconds = 0
+    let samples = 0
+    for (let index = 0; index < count; index++) {
+      const bucketStart = start + index * bucketMs
+      const definition = account.buckets?.[index]
+      const bucketSamples = Math.max(0, Math.floor(definition?.samples ?? 0))
+      if (bucketSamples === 0) {
+        buckets.push({
+          start: new Date(bucketStart).toISOString(),
+          seconds: 0,
+          samples: 0,
+          rolling: emptyPoint(),
+          weekly: emptyPoint(),
+          monthly: emptyPoint(),
+        })
+        continue
+      }
+      const limitSeconds = Math.min(bucketSeconds, (end - bucketStart) / 1000)
+      const seconds = Math.max(0, Math.min(limitSeconds, definition?.seconds ?? bucketSamples * sampleSeconds))
+      const points = {} as Record<UsageHistoryWindow, UsageWindowPoint>
+      for (const window of usageHistoryWindows) {
+        const value = definition?.consumedPercentX100?.[window] ?? 0
+        const level = definition?.levelPercentX100?.[window] ?? 0
+        const resets = definition?.resetsAt?.[window] ?? new Date(end + 86_400_000).toISOString()
+        points[window] = {
+          consumed_percent_x100: value,
+          level_percent_x100: level,
+          limited: definition?.limited?.[window] ?? false,
+          resets_at: resets,
+        }
+        consumed[window] += value
+      }
+      observedSeconds += seconds
+      samples += bucketSamples
+      buckets.push({
+        start: new Date(bucketStart).toISOString(),
+        seconds,
+        samples: bucketSamples,
+        rolling: points.rolling,
+        weekly: points.weekly,
+        monthly: points.monthly,
+      })
+    }
+    if (observedSeconds > samples * sampleSeconds) throw new Error("Usage history fixture samples do not cover observed seconds")
+    return {
+      id,
+      label: account.label,
+      active: Boolean(account.active),
+      buckets,
+      totals: {
+        rolling: { consumed_percent_x100: consumed.rolling },
+        weekly: { consumed_percent_x100: consumed.weekly },
+        monthly: { consumed_percent_x100: consumed.monthly },
+        observed_seconds: observedSeconds,
+        samples,
+      },
+    }
+  }).sort((left, right) => Number(right.active) - Number(left.active) || compareText(left.label, right.label) || compareText(left.id, right.id))
+  return {
+    version: 1,
+    state: seed.state ?? "ready",
+    tracking_since: new Date(seed.trackingSince ?? start).toISOString(),
+    generated_at: new Date(seed.generatedAt ?? end).toISOString(),
+    start: new Date(start).toISOString(),
+    end: new Date(end).toISOString(),
+    bucket_seconds: bucketSeconds,
+    sample_seconds: sampleSeconds,
+    accounts,
+    persistent: seed.persistent ?? true,
+    storage_error: seed.storageError ?? false,
   }
 }
 

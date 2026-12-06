@@ -17,13 +17,22 @@ import (
 // response shape is decoded before it reaches the browser.
 
 const (
-	maxHistoryBuckets   = 2000
-	maxHistoryIntervals = 6000
-	maxHistorySpan      = 3660 * 86400
-	maxHistoryBody      = 1 << 20
+	maxHistoryQueryValue = 253402300799
+	maxHistoryBuckets    = 2000
+	maxHistoryIntervals  = 6000
+	maxHistorySpan       = 3660 * 86400
+	maxHistoryBody       = 1 << 20
 )
 
 var historyStates = []string{"connected", "recovering", "unreachable", "host_stopped", "no_internet", "stopped", "off", "unknown"}
+var historyQueryKeys = [...]string{"start", "end", "bucket"}
+
+type historyQueryParams struct {
+	canonical string
+	start     int64
+	end       int64
+	bucket    int64
+}
 
 type stateSeconds struct {
 	Connected   int64 `json:"connected"`
@@ -74,41 +83,49 @@ type SystemHistory struct {
 	StorageError      bool                   `json:"storage_error"`
 }
 
-func historyQuery(raw string) (string, bool) {
+func parseHistoryQuery(raw string) (historyQueryParams, bool) {
 	if len(raw) > 160 {
-		return "", false
+		return historyQueryParams{}, false
 	}
 	query, err := url.ParseQuery(raw)
-	if err != nil || len(query) != 3 {
-		return "", false
+	if err != nil || len(query) != len(historyQueryKeys) {
+		return historyQueryParams{}, false
 	}
 	for key := range query {
-		if key != "start" && key != "end" && key != "bucket" {
-			return "", false
+		if !oneOf(key, historyQueryKeys[:]...) {
+			return historyQueryParams{}, false
 		}
 	}
-	values := map[string]int64{}
-	for _, key := range []string{"start", "end", "bucket"} {
+	values := make(map[string]int64, len(historyQueryKeys))
+	canonical := url.Values{}
+	for _, key := range historyQueryKeys {
 		items, ok := query[key]
 		if !ok || len(items) != 1 || items[0] == "" || len(items[0]) > 16 {
-			return "", false
+			return historyQueryParams{}, false
 		}
 		for _, c := range items[0] {
 			if c < '0' || c > '9' {
-				return "", false
+				return historyQueryParams{}, false
 			}
 		}
 		value, err := strconv.ParseInt(items[0], 10, 64)
-		if err != nil || value > 253402300799 {
-			return "", false
+		if err != nil || value > maxHistoryQueryValue {
+			return historyQueryParams{}, false
 		}
 		values[key] = value
+		canonical.Set(key, strconv.FormatInt(value, 10))
 	}
-	start, end, bucket := values["start"], values["end"], values["bucket"]
-	if start >= end || end-start > maxHistorySpan || bucket < 1 || (end-start+bucket-1)/bucket > maxHistoryBuckets {
-		return "", false
+	params := historyQueryParams{
+		canonical: canonical.Encode(),
+		start:     values["start"],
+		end:       values["end"],
+		bucket:    values["bucket"],
 	}
-	return query.Encode(), true
+	if params.start >= params.end || params.end-params.start > maxHistorySpan || params.bucket < 1 ||
+		(params.end-params.start+params.bucket-1)/params.bucket > maxHistoryBuckets {
+		return historyQueryParams{}, false
+	}
+	return params, true
 }
 
 func sameStates(value []string) bool {
@@ -278,7 +295,7 @@ func decodeSystemHistory(data []byte) (SystemHistory, bool) {
 }
 
 func (h *Handler) stateHistory(w http.ResponseWriter, r *http.Request) {
-	query, ok := historyQuery(r.URL.RawQuery)
+	query, ok := parseHistoryQuery(r.URL.RawQuery)
 	if !ok {
 		writeUnavailable(w, http.StatusBadRequest, "invalid_request")
 		return
@@ -287,7 +304,7 @@ func (h *Handler) stateHistory(w http.ResponseWriter, r *http.Request) {
 		writeUnavailable(w, http.StatusServiceUnavailable, "controls_not_configured")
 		return
 	}
-	request, _ := http.NewRequestWithContext(r.Context(), http.MethodGet, "http://supervisor/history?"+query, nil)
+	request, _ := http.NewRequestWithContext(r.Context(), http.MethodGet, "http://supervisor/history?"+query.canonical, nil)
 	response, err := h.control.Do(request)
 	if err != nil {
 		writeUnavailable(w, http.StatusServiceUnavailable, "supervisor_unavailable")

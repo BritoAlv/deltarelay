@@ -148,9 +148,12 @@ unfinished provider work is marked interrupted, never automatically regenerated.
   never changes forwarding or response delivery.
 - `/api/system` and approved control POSTs go to the optional private supervisor
   Unix socket. They do not depend on gateway availability. `/api/system/history`
-  is a bounded read-only aggregate of the supervisor's local state timeline, not
-  a file proxy. Controls remain disabled when the supervisor is absent, stale,
-  unmanaged, or does not support the action.
+  and `/api/system/usage-history` are bounded read-only aggregates of the
+  supervisor's local state and usage histories, not file proxies. Usage history
+  is recorded only at the existing System/Health usage read, so it requires the
+  managed supervisor and never adds a background provider request. Controls
+  remain disabled when the supervisor is absent, stale, unmanaged, or does not
+  support the action.
 - The architecture map separates caller → service model requests and returning
   responses from control/ownership connections. Dependency arrows point toward
   the prerequisite, including transport → network. The dashed remote computer
@@ -241,6 +244,7 @@ no worker and no lock.
 | Recovery run/topology | Bounded node/edge/action/readiness vocabulary, recovery checkpoints, network generation, and intent. Diagnostics only; never a command queue or relay contract. |
 | Dashboard history | Version 1 metadata-only statistics snapshot with required traffic aggregates and per-host attribution/totals. Optional `capture_id` links identify retained request evidence. Optional request fields carry a sanitized credential label/opaque local saved-record reference and numeric token/context measurements; secrets, prompts, request bodies, and response bodies are excluded. |
 | System state history | Private supervisor transition log and a version 1 bounded aggregate response for the dashboard. Timestamps and fixed state names only; no command output or credentials. |
+| Usage history | Private supervisor append-only log of successful usage observations and a version 1 bounded aggregate response. Stored fields are limited to time, opaque account ID, label, active flag, and each window's percent/limited/reset time. A private per-install scope keeps IDs stable across restarts and fails closed rather than re-keying when existing history loses it or cannot be inspected; no keys, credential/workspace identifiers, error text, or response bodies are stored. |
 | Request inspection | Optional and enabled by default. A gateway with an empty `--capture-dir` omits the status block and never reconstructs historical payloads; inspection routes remain bounded and read-only. |
 | Persisted state | Mailbox identity/records/frames, exclusive journal markers, client relay pin, download checkpoints, and cancellation outbox use their existing formats. No storage migration is planned. |
 | Launchers | `deploy/start_supervisor.py` launches `deploy/supervisor.py`; `deploy/supervision/build.py` owns offline builds. |

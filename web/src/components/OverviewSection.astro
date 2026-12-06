@@ -4,6 +4,8 @@ import SystemStates from "./SystemStates.astro"
 import TrafficPanel from "./TrafficPanel.astro"
 import OverviewRange from "./OverviewRange.astro"
 import Icon from "./Icon.astro"
+import { goAllowanceScales, usageWindowLabels } from "../lib/usage-history-view"
+import { usageHistoryWindows } from "../lib/usage-history"
 ---
 <section id="overview" aria-label="Overview">
   <OverviewRange />
@@ -36,6 +38,63 @@ import Icon from "./Icon.astro"
       <div id="usage-overview-tooltip" class="chart-tooltip" role="tooltip" aria-live="polite" aria-atomic="true" hidden></div>
     </div>
     <div class="panel-bottom"><span>Request-start time · all credential labels</span><span>Missing counters are gaps, never zero</span></div>
+  </article>
+  <article class="panel overview-go-allowance" id="overview-go-allowance" aria-labelledby="go-allowance-title">
+    <div class="go-allowance-head">
+      <div class="go-allowance-head-copy">
+        <h2 id="go-allowance-title" tabindex="-1">OpenCode Go allowance history</h2>
+        <p data-go-allowance-subtitle>Selected range · recorded observations, not live</p>
+      </div>
+      <div class="go-allowance-head-actions">
+        <div id="go-allowance-accounts" class="go-allowance-accounts" hidden></div>
+        <span id="go-allowance-status" class="status-pill loading">Loading</span>
+      </div>
+    </div>
+    <section class="go-allowance-summary" aria-labelledby="go-allowance-summary-title">
+      <div class="go-allowance-summary-head">
+        <h3 id="go-allowance-summary-title">Allowance consumed in this range</h3>
+        <p>Percent of one allowance. A reset inside the range lets totals exceed 100%.</p>
+      </div>
+      <div id="go-allowance-summary" class="go-allowance-tiles" aria-busy="true">
+        {usageHistoryWindows.map((window) => (
+          <div class="go-allowance-tile">
+            <span class="go-allowance-tile-label">{usageWindowLabels[window]}{window === "rolling" ? <small>rolling</small> : null}</span>
+            <strong data-go-allowance-total={window}>—</strong>
+            <span data-go-allowance-unit={window}>Loading…</span>
+          </div>
+        ))}
+      </div>
+    </section>
+    <p id="go-allowance-coverage" class="go-allowance-coverage">Reading recorded allowance history…</p>
+    <div id="go-allowance-notice" class="go-allowance-notice" role="status" hidden></div>
+    <div class="go-allowance-chart-head">
+      <div class="go-allowance-chart-copy">
+        <h3 data-go-allowance-chart-title>Cumulative allowance consumed in this range</h3>
+        <p data-go-allowance-chart-description>Sum of recorded bucket consumption. 100% = one allowance. A reset inside the range can push the total above 100%; unobserved time is excluded.</p>
+      </div>
+      <div class="go-allowance-controls">
+        <div class="chart-view-toggle" role="group" aria-label="Go allowance chart view">
+          <button type="button" class="chart-view-button" data-go-allowance-view="level" aria-pressed="false" aria-controls="go-allowance-chart">Meter level</button>
+          <button type="button" class="chart-view-button" data-go-allowance-view="cumulative" aria-pressed="true" aria-controls="go-allowance-chart">Consumed in range</button>
+        </div>
+        <div id="go-allowance-scale" class="chart-view-toggle" role="group" aria-label="Cumulative chart scale">
+          {goAllowanceScales.map((scale) => (
+            <button type="button" class="chart-view-button" data-go-allowance-scale={scale} aria-pressed={scale === "all" ? "true" : "false"} aria-controls="go-allowance-chart">{scale === "all" ? "All" : usageWindowLabels[scale]}</button>
+          ))}
+        </div>
+      </div>
+    </div>
+    <div id="go-allowance-legend" class="go-allowance-legend" role="group" aria-label="Go allowance chart legend" hidden></div>
+    <div class="go-allowance-chart-frame chart-frame">
+      <div id="go-allowance-chart" class="go-allowance-chart" role="img" tabindex="0" aria-label="Go allowance history loading" aria-busy="true" aria-describedby="go-allowance-hint go-allowance-tooltip"><div class="chart-placeholder"><span class="loading-indicator"><span class="loading-spinner" aria-hidden="true"></span>Loading recorded Go allowance history…</span></div></div>
+      <span id="go-allowance-hint" class="sr-only">Focus the chart and use the left and right arrow keys, Home, and End to inspect recorded buckets. Press Escape to dismiss the tooltip.</span>
+      <div id="go-allowance-tooltip" class="chart-tooltip" role="tooltip" aria-live="polite" aria-atomic="true" hidden></div>
+    </div>
+    <p class="go-allowance-chart-note" data-go-allowance-chart-note>Dashed segments cross unobserved gaps and carry the recorded total, not a zero. The line ends at the recorded total.</p>
+    <div class="panel-bottom" id="go-allowance-footer">
+      <span><Icon name="info" size={13} /> History is recorded when Go usage is fetched · <a href="/system">Open System health</a></span>
+      <span data-go-allowance-footer-state>Waiting for usage history…</span>
+    </div>
   </article>
   <SystemStates />
 </section>

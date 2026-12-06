@@ -187,7 +187,11 @@ infer a working connection merely because two processes are running.
   retains only that key's last observation as stale.
   Keys sharing an allowance may show the same percentages; they are not summed.
   Keys, credential IDs, and workspace metadata stay server-side. Without saved
-  keys, the Console sign-in's usage remains available as a fallback.
+  keys, the Console sign-in's usage remains available as a fallback. Each
+  successful observation is also appended to the supervisor's private usage
+  history for the Overview chart; history accumulates only when these usage
+  reads happen, not continuously, and a direct standalone-dashboard read is not
+  recorded because it cannot share the supervisor's store.
 - Session search, per-column filters, pagination with adjustable rows per page
   (8, 25, 50, or 100), CSV export, manual refresh, and pause/resume. Each
   sortable sessions column has its own filter button:
@@ -520,7 +524,10 @@ History uses a mode-600, atomic JSON snapshot with a single-writer file lock:
   on the active host from failures on historical hosts.
 - Supervisor state history is also retained indefinitely: `state-history.jsonl`
   has no age, record-count, or file-size limit. A legacy `.1` backup from earlier
-  bounded versions is still read.
+  bounded versions is still read. The private `usage-history.jsonl` has the same
+  unbounded retention but only contains successful usage observations. It grows
+  only when the System/Health view performs the existing usage read; no timer or
+  background poll records samples between reads.
 - Byte totals appear after a request finishes; active requests still show their
   IDs, kinds, upstreams, and elapsed time. They are local gateway states, not a
   list of all saved VPS jobs or OpenCode's current agent/tool states.
