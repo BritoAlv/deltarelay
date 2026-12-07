@@ -29,11 +29,9 @@ import {
   resetIndices,
   scaleMaximum,
   selectAccount,
-  unobservedRuns,
   usageWindowLabels,
   type GoAllowanceScale,
   type GoAllowanceView,
-  type UnobservedBand,
 } from "../../lib/usage-history-view.js"
 import type { Snapshot } from "../../lib/types.js"
 import { required, requiredById } from "../dom.js"
@@ -52,11 +50,6 @@ export interface GoAllowanceHistoryFeature {
 interface ChartLayout {
   width: number
   height: number
-  left: number
-  right: number
-  startMs: number
-  endMs: number
-  bucketMs: number
   count: number
   xCenter: (index: number) => number
   observedIndices: number[]
@@ -80,7 +73,6 @@ const maximumChartWidth = 760
 const desktopChartHeight = 248
 const minimumChartWidth = 280
 const minimumChartHeight = 200
-const hatchID = "go-allowance-hatch"
 
 function rangeKey(range: TrafficRange): string {
   return `${range.start}:${range.end}:${range.bucketMs}`
@@ -113,12 +105,6 @@ function bucketEnd(bucket: UsageHistoryBucket, history: SystemUsageHistory): num
 
 function observedEnd(bucket: UsageHistoryBucket, history: SystemUsageHistory): number {
   return Math.min(Date.parse(history.end), Date.parse(bucket.start) + bucket.seconds * 1_000)
-}
-
-function bandLabel(band: UnobservedBand, width: number): string {
-  if (band.kind === "before") return width >= 86 ? band.label : ""
-  if (band.kind === "gap") return width >= 34 ? band.label : ""
-  return width >= 78 ? band.label : ""
 }
 
 export function mountGoAllowanceHistory(root: HTMLElement): GoAllowanceHistoryFeature {
@@ -363,7 +349,6 @@ export function mountGoAllowanceHistory(root: HTMLElement): GoAllowanceHistoryFe
       legend.hidden = true
       return
     }
-    const bands = unobservedRuns(account, history)
     const items: string[] = []
     if (view === "level") {
       for (const window of usageHistoryWindows) items.push(legendItem(usageWindowLabels[window], seriesSwatch(window)))
@@ -375,7 +360,6 @@ export function mountGoAllowanceHistory(root: HTMLElement): GoAllowanceHistoryFe
       for (const window of windows) items.push(legendItem(usageWindowLabels[window], seriesSwatch(window)))
       items.push(legendItem("100% = one allowance", '<i class="go-allowance-ref" aria-hidden="true"></i>'))
     }
-    if (bands.length > 0) items.push(legendItem("Unobserved", '<i class="go-allowance-gap-key" aria-hidden="true"></i>'))
     legend.hidden = false
     legend.dataset.view = view
     legend.innerHTML = items.join("")
@@ -429,10 +413,6 @@ export function mountGoAllowanceHistory(root: HTMLElement): GoAllowanceHistoryFe
     const end = bucketEnd(bucket, history)
     const time = `<div class="tooltip-time">${escapeHtml(formatBucketWindow(start, end, history.bucket_seconds * 1_000))}</div>`
     const coverageText = `Coverage: ${formatBucketCoverage(bucket.seconds, (end - start) / 1_000)} · ${bucket.samples.toLocaleString()} samples`
-    if (bucket.samples <= 0) {
-      const rows = usageHistoryWindows.map((window) => `<div class="go-allowance-tooltip-row"><span class="go-allowance-tooltip-window">${escapeHtml(usageWindowLabels[window])}</span><span class="go-allowance-tooltip-value">No observation</span></div>`).join("")
-      return `${time}<p class="go-allowance-tooltip-gap"><strong>Gap</strong> — no observation in this bucket. Not zero consumption.</p><div class="go-allowance-tooltip-rows">${rows}</div><p class="go-allowance-tooltip-note">Coverage: no samples</p>`
-    }
     if (view === "level") {
       const rows = usageHistoryWindows.map((window) => {
         const point = bucket[window]
@@ -459,6 +439,11 @@ export function mountGoAllowanceHistory(root: HTMLElement): GoAllowanceHistoryFe
     const history = historyForRange()
     const account = accountFor(history)
     if (!history || !account || index < 0 || index >= layout.count) return
+    const bucket = account.buckets[index]
+    if (!bucket || bucket.samples <= 0) {
+      hideTooltip()
+      return
+    }
     activeIndex = index
     tooltip.innerHTML = tooltipHtml(history, account, index)
     tooltip.hidden = false
@@ -515,18 +500,6 @@ export function mountGoAllowanceHistory(root: HTMLElement): GoAllowanceHistoryFe
     const y = view === "level"
       ? (value: number) => bottom - Math.max(0, Math.min(100, value)) / 100 * plotHeight
       : (value: number) => bottom - (value - (cumulativeScale?.min ?? 0)) / Math.max(1, (cumulativeScale?.max ?? 100) - (cumulativeScale?.min ?? 0)) * plotHeight
-    const bands = unobservedRuns(account, history)
-    const bandMarkup = bands.map((band) => {
-      const x1 = xTime(band.start)
-      const x2 = xTime(band.end)
-      const bandWidth = x2 - x1
-      if (bandWidth <= 0.5) return ""
-      const label = bandLabel(band, bandWidth)
-      const text = label
-        ? `<text class="go-allowance-band-label" x="${((x1 + x2) / 2).toFixed(1)}" y="${(top + 11).toFixed(1)}" text-anchor="middle">${escapeHtml(label)}</text>`
-        : ""
-      return `<rect class="go-allowance-band" x="${x1.toFixed(1)}" y="${top}" width="${bandWidth.toFixed(1)}" height="${plotHeight}"/><line class="go-allowance-band-edge" x1="${x1.toFixed(1)}" x2="${x1.toFixed(1)}" y1="${top}" y2="${bottom}"/>${text}`
-    }).join("")
     const ticks = view === "level" ? [...levelTicks] : cumulativeScale?.ticks ?? []
     const grid = ticks.map((value) => {
       const position = y(value)
@@ -547,27 +520,21 @@ export function mountGoAllowanceHistory(root: HTMLElement): GoAllowanceHistoryFe
           if (level !== null) points.push({ index, level })
         }
         let path = ""
-        let connectors = ""
-        let previous: ChartHit | null = null
         for (const { index, level } of points) {
           const x = xCenter(index)
           const position = y(level / 100)
-          if (previous !== null && index !== previous.index + 1) {
-            connectors += `M${previous.x.toFixed(1)},${previous.y.toFixed(1)}L${x.toFixed(1)},${position.toFixed(1)}`
-          }
-          path += `${previous !== null && index === previous.index + 1 ? "L" : "M"}${x.toFixed(1)},${position.toFixed(1)}`
-          previous = { index, x, y: position }
-          hits.push(previous)
+          path += `${path === "" ? "M" : "L"}${x.toFixed(1)},${position.toFixed(1)}`
+          hits.push({ index, x, y: position })
         }
-        const dots = points.map(({ index, level }) => `<circle class="go-allowance-dot ${window}" cx="${xCenter(index).toFixed(1)}" cy="${y(level / 100).toFixed(1)}" r="3"/>`).join("")
+        const dots = points.map(({ index, level }) => `<circle class="go-allowance-dot ${window}" cx="${xCenter(index).toFixed(1)}" cy="${y(level / 100).toFixed(1)}" r="4"/>`).join("")
         const diamonds = points
           .filter(({ index }) => account.buckets[index]![window].limited === true)
           .map(({ index, level }) => {
             const x = xCenter(index)
             const position = y(level / 100)
-            return `<path class="go-allowance-limit-dot" d="M${x.toFixed(1)},${(position - 4).toFixed(1)} L${(x + 4).toFixed(1)},${position.toFixed(1)} L${x.toFixed(1)},${(position + 4).toFixed(1)} L${(x - 4).toFixed(1)},${position.toFixed(1)} Z"/>`
+            return `<path class="go-allowance-limit-dot" d="M${x.toFixed(1)},${(position - 5).toFixed(1)} L${(x + 5).toFixed(1)},${position.toFixed(1)} L${x.toFixed(1)},${(position + 5).toFixed(1)} L${(x - 5).toFixed(1)},${position.toFixed(1)} Z"/>`
           }).join("")
-        seriesMarkup += `<path class="go-allowance-series ${window}" d="${path}"/>${connectors ? `<path class="go-allowance-series gap-connector ${window}" d="${connectors}"/>` : ""}${dots}${diamonds}`
+        seriesMarkup += `<path class="go-allowance-series ${window}" d="${path}"/>${dots}${diamonds}`
       }
       seriesMarkup += resetIndices(account).map((index) => {
         const x = xTime(Date.parse(account.buckets[index]!.start))
@@ -578,8 +545,7 @@ export function mountGoAllowanceHistory(root: HTMLElement): GoAllowanceHistoryFe
       const cumulative = buildCumulative(account)
       for (const window of windows) {
         let path = ""
-        let connectors = ""
-        let previous: { index: number; endX: number; endY: number } | null = null
+        const dots: string[] = []
         for (const index of observedIndices) {
           const bucket = account.buckets[index]!
           const after = cumulative[window][index]!
@@ -588,20 +554,11 @@ export function mountGoAllowanceHistory(root: HTMLElement): GoAllowanceHistoryFe
           const endX = xTime(observedEnd(bucket, history))
           const beforeY = y(before / 100)
           const afterY = y(after / 100)
-          if (previous === null) path += `M${startX.toFixed(1)},${beforeY.toFixed(1)}`
-          else if (index === previous.index + 1) path += `L${startX.toFixed(1)},${beforeY.toFixed(1)}`
-          else {
-            connectors += `M${previous.endX.toFixed(1)},${previous.endY.toFixed(1)} H${startX.toFixed(1)}`
-            path += `M${startX.toFixed(1)},${beforeY.toFixed(1)}`
-          }
-          path += `L${endX.toFixed(1)},${afterY.toFixed(1)}`
-          previous = { index, endX, endY: afterY }
+          path += `${path === "" ? "M" : "L"}${startX.toFixed(1)},${beforeY.toFixed(1)}L${endX.toFixed(1)},${afterY.toFixed(1)}`
+          dots.push(`<circle class="go-allowance-dot ${window}" cx="${endX.toFixed(1)}" cy="${afterY.toFixed(1)}" r="4"/>`)
+          hits.push({ index, x: endX, y: afterY })
         }
-        const lastIndex = observedIndices[observedIndices.length - 1]
-        const lastEnd = lastIndex === undefined
-          ? ""
-          : `<circle class="go-allowance-end-dot ${window}" cx="${xTime(observedEnd(account.buckets[lastIndex]!, history)).toFixed(1)}" cy="${y(cumulative[window][lastIndex]! / 100).toFixed(1)}" r="3.2"/>`
-        seriesMarkup += `<path class="go-allowance-series ${window}" d="${path}"/>${connectors ? `<path class="go-allowance-series gap-connector ${window}" d="${connectors}"/>` : ""}${lastEnd}`
+        seriesMarkup += `<path class="go-allowance-series ${window}" d="${path}"/>${dots.join("")}`
       }
     }
     const labelIndices = axisIndices(count, width < 420 ? 4 : width < 720 ? 5 : 7)
@@ -623,8 +580,7 @@ export function mountGoAllowanceHistory(root: HTMLElement): GoAllowanceHistoryFe
       ? `<text class="go-allowance-empty" x="${((left + right) / 2).toFixed(1)}" y="${((top + bottom) / 2).toFixed(1)}" text-anchor="middle">No recorded observations</text>`
       : ""
     chart.innerHTML = `<svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
-      <defs><pattern id="${hatchID}" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="5" height="5" fill="transparent"/><line x1="0" y1="0" x2="0" y2="5" stroke="var(--subtle)" stroke-width="1.2"/></pattern></defs>
-      ${bandMarkup}${grid}${zeroLine}${limitLine}${seriesMarkup}${xLabels}${empty}<line class="go-allowance-cursor" x1="0" x2="0" y1="${top}" y2="${bottom}" style="display:none"/>
+      ${grid}${zeroLine}${limitLine}${seriesMarkup}${xLabels}${empty}<line class="go-allowance-cursor" x1="0" x2="0" y1="${top}" y2="${bottom}" style="display:none"/>
     </svg>`
     chart.dataset.view = view
     chart.setAttribute("aria-busy", "false")
@@ -637,7 +593,7 @@ export function mountGoAllowanceHistory(root: HTMLElement): GoAllowanceHistoryFe
       paused,
       error,
     }))
-    layout = { width, height, left, right, startMs, endMs, bucketMs, count, xCenter, observedIndices, hits }
+    layout = { width, height, count, xCenter, observedIndices, hits }
     lastWidth = width
     lastHeight = height
     const previous = activeIndex
@@ -777,23 +733,17 @@ export function mountGoAllowanceHistory(root: HTMLElement): GoAllowanceHistoryFe
     const scaleX = layout.width / (rect.width || layout.width)
     const scaleY = layout.height / (rect.height || layout.height)
     const x = (event.clientX - rect.left) * scaleX
-    if (view === "level") {
-      const pointerY = (event.clientY - rect.top) * scaleY
-      let nearest = -1
-      let distance = hitRadius
-      for (const hit of layout.hits) {
-        const offset = Math.hypot(hit.x - x, hit.y - pointerY)
-        if (offset <= distance) {
-          nearest = hit.index
-          distance = offset
-        }
+    const yPosition = (event.clientY - rect.top) * scaleY
+    let nearest = -1
+    let distance = hitRadius
+    for (const hit of layout.hits) {
+      const offset = Math.hypot(hit.x - x, hit.y - yPosition)
+      if (offset <= distance) {
+        nearest = hit.index
+        distance = offset
       }
-      return nearest
     }
-    if (x < layout.left || x > layout.right) return -1
-    const ratio = (x - layout.left) / Math.max(1, layout.right - layout.left)
-    const at = layout.startMs + ratio * (layout.endMs - layout.startMs)
-    return Math.max(0, Math.min(layout.count - 1, Math.floor((at - layout.startMs) / layout.bucketMs)))
+    return nearest
   }
 
   function resize(): void {
@@ -870,21 +820,25 @@ export function mountGoAllowanceHistory(root: HTMLElement): GoAllowanceHistoryFe
   })
   chart.addEventListener("keydown", (event) => {
     if (!layout) return
+    const observed = layout.observedIndices
+    if (observed.length === 0) return
     const current = activeIndex ?? firstObservedIndex()
     if (current < 0) return
-    let next = current
-    if (event.key === "ArrowLeft") next = Math.max(0, current - 1)
-    else if (event.key === "ArrowRight") next = Math.min(layout.count - 1, current + 1)
-    else if (event.key === "Home") next = 0
-    else if (event.key === "End") next = layout.count - 1
-    else if (event.key === "Escape") {
+    if (event.key === "Escape") {
       pinned = null
       hideTooltip()
       return
-    } else return
+    }
+    let position = observed.indexOf(current)
+    if (position < 0) position = 0
+    if (event.key === "ArrowLeft") position = Math.max(0, position - 1)
+    else if (event.key === "ArrowRight") position = Math.min(observed.length - 1, position + 1)
+    else if (event.key === "Home") position = 0
+    else if (event.key === "End") position = observed.length - 1
+    else return
     event.preventDefault()
     pinned = null
-    showTooltip(next)
+    showTooltip(observed[position]!)
   })
 
   const ResizeObserverCtor = (viewWindow as unknown as { ResizeObserver?: typeof ResizeObserver } | null)?.ResizeObserver

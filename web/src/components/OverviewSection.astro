@@ -70,7 +70,7 @@ import { usageHistoryWindows } from "../lib/usage-history"
     <div class="go-allowance-chart-head">
       <div class="go-allowance-chart-copy">
         <h3 data-go-allowance-chart-title>Cumulative allowance consumed in this range</h3>
-        <p data-go-allowance-chart-description>Sum of recorded bucket consumption. 100% = one allowance. A reset inside the range can push the total above 100%; unobserved time is excluded.</p>
+        <p data-go-allowance-chart-description>Sum of recorded bucket consumption. 100% = one allowance. A reset inside the range can push the total above 100%.</p>
       </div>
       <div class="go-allowance-controls">
         <div class="chart-view-toggle" role="group" aria-label="Go allowance chart view">
@@ -90,7 +90,7 @@ import { usageHistoryWindows } from "../lib/usage-history"
       <span id="go-allowance-hint" class="sr-only">Focus the chart and use the left and right arrow keys, Home, and End to inspect recorded buckets. Press Escape to dismiss the tooltip.</span>
       <div id="go-allowance-tooltip" class="chart-tooltip" role="tooltip" aria-live="polite" aria-atomic="true" hidden></div>
     </div>
-    <p class="go-allowance-chart-note" data-go-allowance-chart-note>Dashed segments cross unobserved gaps and carry the recorded total, not a zero. The line ends at the recorded total.</p>
+    <p class="go-allowance-chart-note" data-go-allowance-chart-note>Lines join recorded bucket totals; the line ends at the latest recorded total.</p>
     <div class="panel-bottom" id="go-allowance-footer">
       <span><Icon name="info" size={13} /> History is recorded when Go usage is fetched · <a href="/system">Open System health</a></span>
       <span data-go-allowance-footer-state>Waiting for usage history…</span>

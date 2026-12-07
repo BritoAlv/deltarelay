@@ -190,7 +190,7 @@ test("go allowance history switches level and cumulative scales without fetching
     assert.equal(doc.querySelector<HTMLElement>("#go-allowance-scale")?.hidden, false)
     doc.querySelector<HTMLButtonElement>('[data-go-allowance-scale="weekly"]')!.click()
     assert.equal(doc.querySelector('[data-go-allowance-scale="weekly"]')?.getAttribute("aria-pressed"), "true")
-    assert.equal(chart.querySelectorAll(".go-allowance-series:not(.gap-connector)").length, 1)
+    assert.equal(chart.querySelectorAll(".go-allowance-series").length, 1)
     assert.ok(chart.querySelector(".go-allowance-series.weekly"))
     assert.match(doc.querySelector("[data-go-allowance-chart-description]")?.textContent ?? "", /Scaled to the Week allowance/)
     assert.match(doc.querySelector("[data-go-allowance-chart-description]")?.textContent ?? "", /Other totals remain above/)
@@ -808,7 +808,7 @@ test("quoted account labels do not re-render the notice on no-op paints", async 
   }
 })
 
-test("gaps are keyboard-inspectable and never reported as zero consumption", async () => {
+test("unrecorded buckets are skipped by pointer and keyboard inspection", async () => {
   const page = openPage()
   page.setFetch(overviewFetch((url) => usageHistoryResponse(url, (range) => ({
     trackingSince: range.start,
@@ -826,24 +826,34 @@ test("gaps are keyboard-inspectable and never reported as zero consumption", asy
     await dashboard.refresh()
     await waitForText(doc.querySelector("#go-allowance-status"), /No recent fetch/, "gap history did not load")
     const chart = doc.querySelector<HTMLElement>("#go-allowance-chart")!
-    assert.ok(chart.querySelectorAll(".go-allowance-band").length > 0)
-    assert.match(doc.querySelector("#go-allowance-legend")?.textContent ?? "", /Unobserved/)
+    assert.equal(chart.querySelectorAll(".go-allowance-band").length, 0)
+    assert.doesNotMatch(doc.querySelector("#go-allowance-legend")?.textContent ?? "", /Unobserved/)
     chart.focus()
     const tooltip = doc.querySelector<HTMLElement>("#go-allowance-tooltip")!
     assert.equal(tooltip.hidden, false)
-    keydown(page, chart, "ArrowRight")
-    assert.match(tooltip.textContent ?? "", /Gap — no observation in this bucket\. Not zero consumption\./)
-    assert.match(tooltip.textContent ?? "", /No observation/)
-    assert.doesNotMatch(tooltip.textContent ?? "", /0% used/)
-    keydown(page, chart, "End")
-    assert.match(tooltip.textContent ?? "", /Gap — no observation/)
-    keydown(page, chart, "Home")
-    assert.match(tooltip.textContent ?? "", /Gap — no observation/)
+    assert.match(tooltip.textContent ?? "", /used/)
     keydown(page, chart, "ArrowRight")
     assert.match(tooltip.textContent ?? "", /used/)
-    assert.doesNotMatch(tooltip.textContent ?? "", /No observation/)
+    assert.doesNotMatch(tooltip.textContent ?? "", /Gap|No observation/)
+    const lastObserved = tooltip.textContent
+    keydown(page, chart, "ArrowRight")
+    assert.equal(tooltip.textContent, lastObserved)
+    keydown(page, chart, "Home")
+    assert.match(tooltip.textContent ?? "", /used/)
+    keydown(page, chart, "End")
+    assert.equal(tooltip.textContent, lastObserved)
     keydown(page, chart, "Escape")
     assert.equal(tooltip.hidden, true)
+    chart.dispatchEvent(new page.window.MouseEvent("pointermove", { clientX: 290, clientY: 118, bubbles: true }) as unknown as Event)
+    assert.equal(tooltip.hidden, true)
+    const dot = chart.querySelector<SVGCircleElement>(".go-allowance-dot.rolling")!
+    chart.dispatchEvent(new page.window.MouseEvent("pointermove", {
+      clientX: Number(dot.getAttribute("cx")),
+      clientY: Number(dot.getAttribute("cy")),
+      bubbles: true,
+    }) as unknown as Event)
+    assert.equal(tooltip.hidden, false)
+    assert.doesNotMatch(tooltip.textContent ?? "", /Gap|No observation/)
   } finally {
     dashboard.destroy()
     await page.close()
@@ -880,12 +890,15 @@ test("level view joins observed points across gaps and only dots are pointer-ins
     await waitForText(doc.querySelector("#go-allowance-status"), /Recorded|No recent fetch/, "gap history did not load")
     doc.querySelector<HTMLButtonElement>('[data-go-allowance-view="level"]')!.click()
     const chart = doc.querySelector<HTMLElement>("#go-allowance-chart")!
-    const solid = chart.querySelector<SVGPathElement>(".go-allowance-series.rolling:not(.gap-connector)")!
-    assert.equal((solid.getAttribute("d") ?? "").match(/M/g)?.length, 2)
-    const connector = chart.querySelector<SVGPathElement>(".go-allowance-series.gap-connector.rolling")
-    assert.ok(connector)
-    assert.match(connector.getAttribute("d") ?? "", /^M[\d.]+,[\d.]+L[\d.]+,[\d.]+$/)
-    assert.match(doc.querySelector("[data-go-allowance-chart-note]")?.textContent ?? "", /dashed lines cross gaps to join recorded levels/)
+    const solid = chart.querySelector<SVGPathElement>(".go-allowance-series.rolling")!
+    const commands = solid.getAttribute("d") ?? ""
+    assert.equal((commands.match(/M/g) ?? []).length, 1)
+    assert.match(commands, /M[\d.]+,[\d.]+L[\d.]+,[\d.]+/)
+    assert.equal(chart.querySelectorAll(".go-allowance-series.gap-connector").length, 0)
+    assert.equal(chart.querySelectorAll(".go-allowance-band").length, 0)
+    assert.equal(chart.querySelectorAll(".go-allowance-dot").length, 6)
+    assert.doesNotMatch(doc.querySelector("#go-allowance-legend")?.textContent ?? "", /Unobserved/)
+    assert.match(doc.querySelector("[data-go-allowance-chart-note]")?.textContent ?? "", /Lines join recorded levels/)
     const tooltip = doc.querySelector<HTMLElement>("#go-allowance-tooltip")!
     chart.dispatchEvent(new page.window.MouseEvent("pointermove", { clientX: 110, clientY: 118, bubbles: true }) as unknown as Event)
     assert.equal(tooltip.hidden, true)
@@ -898,7 +911,7 @@ test("level view joins observed points across gaps and only dots are pointer-ins
   }
 })
 
-test("cumulative lines restart after an unobserved gap", async () => {
+test("cumulative lines join observed buckets across unrecorded buckets", async () => {
   const page = openPage()
   page.setFetch(overviewFetch((url) => usageHistoryResponse(url, (range) => ({
     trackingSince: range.start,
@@ -916,10 +929,13 @@ test("cumulative lines restart after an unobserved gap", async () => {
     await dashboard.refresh()
     await waitForText(doc.querySelector("#go-allowance-status"), /No recent fetch|Recorded/, "gap history did not load")
     const chart = doc.querySelector<HTMLElement>("#go-allowance-chart")!
-    const rolling = chart.querySelector<SVGPathElement>(".go-allowance-series.rolling:not(.gap-connector)")!
+    const rolling = chart.querySelector<SVGPathElement>(".go-allowance-series.rolling")!
     const commands = rolling.getAttribute("d") ?? ""
-    assert.equal((commands.match(/M/g) ?? []).length, 2)
-    assert.ok(chart.querySelector(".go-allowance-series.gap-connector.rolling"))
+    assert.equal((commands.match(/M/g) ?? []).length, 1)
+    assert.equal((commands.match(/L/g) ?? []).length, 3)
+    assert.equal(chart.querySelectorAll(".go-allowance-series.gap-connector").length, 0)
+    assert.equal(chart.querySelectorAll(".go-allowance-band").length, 0)
+    assert.equal(chart.querySelectorAll(".go-allowance-dot.rolling").length, 2)
   } finally {
     dashboard.destroy()
     await page.close()
@@ -975,7 +991,12 @@ test("pointer taps pin the tooltip until Escape dismisses it", async () => {
     await dashboard.refresh()
     await waitForText(doc.querySelector("#go-allowance-status"), /Recorded/, "usage history did not load")
     const chart = doc.querySelector<HTMLElement>("#go-allowance-chart")!
-    chart.dispatchEvent(new page.window.MouseEvent("pointerdown", { clientX: 400, clientY: 120, bubbles: true }) as unknown as Event)
+    const dot = chart.querySelector<SVGCircleElement>(".go-allowance-dot.rolling")!
+    chart.dispatchEvent(new page.window.MouseEvent("pointerdown", {
+      clientX: Number(dot.getAttribute("cx")),
+      clientY: Number(dot.getAttribute("cy")),
+      bubbles: true,
+    }) as unknown as Event)
     const tooltip = doc.querySelector<HTMLElement>("#go-allowance-tooltip")!
     assert.equal(tooltip.hidden, false)
     chart.dispatchEvent(new page.window.MouseEvent("pointerleave", { bubbles: true }) as unknown as Event)
@@ -999,7 +1020,12 @@ test("a pinned tooltip survives a no-op panel repaint", async () => {
     await dashboard.refresh()
     await waitForText(doc.querySelector("#go-allowance-status"), /Recorded/, "usage history did not load")
     const chart = doc.querySelector<HTMLElement>("#go-allowance-chart")!
-    chart.dispatchEvent(new page.window.MouseEvent("pointerdown", { clientX: 400, clientY: 120, bubbles: true }) as unknown as Event)
+    const dot = chart.querySelector<SVGCircleElement>(".go-allowance-dot.rolling")!
+    chart.dispatchEvent(new page.window.MouseEvent("pointerdown", {
+      clientX: Number(dot.getAttribute("cx")),
+      clientY: Number(dot.getAttribute("cy")),
+      bubbles: true,
+    }) as unknown as Event)
     const tooltip = doc.querySelector<HTMLElement>("#go-allowance-tooltip")!
     assert.equal(tooltip.hidden, false)
     const text = tooltip.textContent
@@ -1039,10 +1065,14 @@ test("a partial final observation ends before the bucket boundary", async () => 
     feature.render(makeSnapshot(now), range, false)
     await waitForText(page.document.querySelector("#go-allowance-status"), /No recent fetch/, "partial final history did not load")
     const chart = page.document.querySelector<HTMLElement>("#go-allowance-chart")!
-    const dot = chart.querySelector<SVGCircleElement>(".go-allowance-end-dot.rolling")!
-    const bands = [...chart.querySelectorAll<SVGRectElement>(".go-allowance-band")]
-    const trailing = bands[bands.length - 1]!
-    assert.ok(Math.abs(Number(dot.getAttribute("cx")) - Number(trailing.getAttribute("x"))) < 1)
+    const svg = chart.querySelector("svg")!
+    const width = Number(svg.getAttribute("viewBox")?.split(" ")[2])
+    const left = width < 520 ? 46 : 56
+    const right = width - 14
+    const expected = left + ((count - 1) * bucketSeconds + 1_800) / ((end - start) / 1_000) * (right - left)
+    const dots = chart.querySelectorAll<SVGCircleElement>(".go-allowance-dot.rolling")
+    const dot = dots[dots.length - 1]!
+    assert.ok(Math.abs(Number(dot.getAttribute("cx")) - expected) < 1)
   } finally {
     feature.destroy()
     await page.close()

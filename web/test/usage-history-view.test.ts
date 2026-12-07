@@ -18,7 +18,6 @@ import {
   resetIndices,
   scaleMaximum,
   selectAccount,
-  unobservedRuns,
 } from "../src/lib/usage-history-view.js"
 import { readContract } from "./contracts.js"
 import { makeUsageHistory } from "./fixture.js"
@@ -201,35 +200,6 @@ test("scale maximum always includes the one-allowance reference", () => {
   assert.equal(scaleMaximum(account, "weekly"), 100)
 })
 
-test("unobserved runs cover before tracking, leading, interior, and trailing time", () => {
-  const history = makeUsageHistory({
-    start,
-    end: start + 6 * 3_600_000,
-    bucketSeconds: 3_600,
-    sampleSeconds: 120,
-    trackingSince: start + 30 * 60_000,
-    accounts: [{
-      label: "Build key",
-      active: true,
-      buckets: [
-        { samples: 0 },
-        { samples: 30 },
-        { samples: 30 },
-        { samples: 0 },
-        { samples: 30 },
-        { samples: 0 },
-      ],
-    }],
-  })
-  const runs = unobservedRuns(history.accounts[0]!, history)
-  assert.deepEqual(runs.map((run) => run.label), ["Before tracking", "No observation", "Gap", "No observation"])
-  assert.deepEqual(runs.map((run) => run.kind), ["before", "leading", "gap", "trailing"])
-  assert.equal(runs[0]?.start, start)
-  assert.equal(runs[0]?.end, start + 30 * 60_000)
-  assert.equal(runs[2]?.start, start + 3 * 3_600_000)
-  assert.equal(runs[2]?.end, start + 4 * 3_600_000)
-})
-
 test("chart copy and aria labels describe the selected allowance and recorded state", () => {
   const contract = readContract("usage-history-v1.json")
   assert.ok(isSystemUsageHistory(contract))
@@ -240,8 +210,8 @@ test("chart copy and aria labels describe the selected allowance and recorded st
   assert.match(chartDescription("cumulative", "weekly"), /Scaled to the Week allowance/)
   assert.match(chartDescription("cumulative", "weekly"), /Other totals remain above/)
   assert.match(chartDescription("level", "all"), /downward jump is a reset/)
-  assert.match(chartNote("level"), /Hatched bands are unobserved time/)
-  assert.match(chartNote("cumulative"), /Dashed segments cross unobserved gaps/)
+  assert.match(chartNote("level"), /Dotted verticals mark reset drops/)
+  assert.match(chartNote("cumulative"), /line ends at the latest recorded total/)
   const all = chartAriaLabel({ account, history: contract, rangeLabel: "Last 30 days", view: "cumulative", scale: "all", paused: false, error: "" })
   assert.match(all, /Build key/)
   assert.match(all, /Last 30 days/)

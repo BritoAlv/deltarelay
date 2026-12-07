@@ -34,15 +34,6 @@ export interface UsageCoverage {
   full: boolean
 }
 
-export type UnobservedBandKind = "before" | "leading" | "gap" | "trailing"
-
-export interface UnobservedBand {
-  start: number
-  end: number
-  kind: UnobservedBandKind
-  label: "Before tracking" | "No observation" | "Gap"
-}
-
 export interface ChartAriaInput {
   account: UsageHistoryAccount
   history: SystemUsageHistory
@@ -149,50 +140,13 @@ export function scaleMaximum(account: UsageHistoryAccount, scale: GoAllowanceSca
   return maximum
 }
 
-export function unobservedRuns(account: UsageHistoryAccount, history: SystemUsageHistory): UnobservedBand[] {
-  const start = Date.parse(history.start)
-  const end = Date.parse(history.end)
-  if (!(end > start)) return []
-  const tracking = Math.max(start, Math.min(Date.parse(history.tracking_since), end))
-  const observed = account.buckets
-    .map((bucket, index) => ({ bucket, index }))
-    .filter((entry) => entry.bucket.samples > 0)
-  const bands: UnobservedBand[] = []
-  if (observed.length === 0) {
-    if (tracking > start) bands.push({ start, end: tracking, kind: "before", label: "Before tracking" })
-    bands.push({ start: tracking, end, kind: "leading", label: "No observation" })
-    return bands
-  }
-  const first = observed[0]!
-  const last = observed[observed.length - 1]!
-  const firstStart = Date.parse(first.bucket.start)
-  const lastEnd = Math.min(end, Date.parse(last.bucket.start) + last.bucket.seconds * 1_000)
-  const beforeEnd = Math.min(tracking, firstStart)
-  if (beforeEnd > start) bands.push({ start, end: beforeEnd, kind: "before", label: "Before tracking" })
-  const leadingStart = Math.max(start, tracking)
-  if (firstStart > leadingStart) bands.push({ start: leadingStart, end: firstStart, kind: "leading", label: "No observation" })
-  let gapStart: number | null = null
-  for (let index = first.index + 1; index < last.index; index++) {
-    const bucket = account.buckets[index]!
-    if (bucket.samples === 0) {
-      if (gapStart === null) gapStart = Date.parse(bucket.start)
-    } else if (gapStart !== null) {
-      bands.push({ start: gapStart, end: Date.parse(bucket.start), kind: "gap", label: "Gap" })
-      gapStart = null
-    }
-  }
-  if (gapStart !== null) bands.push({ start: gapStart, end: Date.parse(last.bucket.start), kind: "gap", label: "Gap" })
-  if (lastEnd < end) bands.push({ start: lastEnd, end, kind: "trailing", label: "No observation" })
-  return bands.filter((band) => band.end > band.start)
-}
-
 export function chartTitle(view: GoAllowanceView): string {
   return view === "level" ? "Meter level at each recorded bucket" : "Cumulative allowance consumed in this range"
 }
 
 export function chartDescription(view: GoAllowanceView, scale: GoAllowanceScale): string {
-  if (view === "level") return "Meter level as recorded at each bucket (0–100%). A downward jump is a reset; dashed segments cross unobserved time, which is not 0%."
-  const base = "Sum of recorded bucket consumption. 100% = one allowance. A reset inside the range can push the total above 100%; unobserved time is excluded."
+  if (view === "level") return "Meter level as recorded at each bucket (0–100%). A downward jump is a reset."
+  const base = "Sum of recorded bucket consumption. 100% = one allowance. A reset inside the range can push the total above 100%."
   if (scale === "all") {
     const names = usageHistoryWindows.map((window) => usageWindowLabels[window])
     return `${base} Shared scale. Choose ${names.slice(0, -1).join(", ")}, or ${names[names.length - 1]} to scale one allowance by itself.`
@@ -202,8 +156,8 @@ export function chartDescription(view: GoAllowanceView, scale: GoAllowanceScale)
 
 export function chartNote(view: GoAllowanceView): string {
   return view === "level"
-    ? "Hatched bands are unobserved time; dashed lines cross gaps to join recorded levels. Dotted verticals mark reset drops; diamonds mark observations at the limit."
-    : "Dashed segments cross unobserved gaps and carry the recorded total, not a zero. The line ends at the recorded total."
+    ? "Lines join recorded levels. Dotted verticals mark reset drops; diamonds mark observations at the limit."
+    : "Lines join recorded bucket totals; the line ends at the latest recorded total."
 }
 
 export function chartAriaLabel(input: ChartAriaInput): string {
@@ -218,7 +172,7 @@ export function chartAriaLabel(input: ChartAriaInput): string {
     : `Observed ${span(state.observedSeconds)} of ${span(state.spanSeconds)}; totals cover observed buckets only.`
   const latestText = latest ? `Latest recorded observation ended ${formatDateTime(latest.end)}.` : "No recorded observation."
   const chartText = view === "level"
-    ? "Chart shows meter level at each recorded bucket from 0 to 100 percent; dashed lines join recorded levels across unobserved gaps."
+    ? "Chart shows meter level at each recorded bucket from 0 to 100 percent."
     : scale === "all"
       ? "Chart shows cumulative consumption for all allowances on a shared scale."
       : `Chart shows cumulative consumption for the ${usageWindowLabels[scale]} allowance only, with 100% at one allowance.`
