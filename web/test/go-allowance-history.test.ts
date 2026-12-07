@@ -850,6 +850,54 @@ test("gaps are keyboard-inspectable and never reported as zero consumption", asy
   }
 })
 
+test("level view joins observed points across gaps and only dots are pointer-inspectable", async () => {
+  const page = openPage()
+  const start = Date.parse("2026-10-27T12:00:00Z")
+  const end = start + 6 * 3_600_000
+  const bucketSeconds = 600
+  const count = (end - start) / (bucketSeconds * 1_000)
+  const history = makeUsageHistory({
+    start,
+    end,
+    bucketSeconds,
+    sampleSeconds: 300,
+    trackingSince: start,
+    accounts: [{
+      label: "Build key",
+      active: true,
+      buckets: Array.from({ length: count }, (_, index) => index === 1 || index === 4
+        ? observedBucket(bucketSeconds, { levelPercentX100: { rolling: 5_000, weekly: 2_000, monthly: 1_000 }, consumedPercentX100: { rolling: 100, weekly: 10, monthly: 1 } })
+        : { samples: 0 }),
+    }],
+  })
+  page.setFetch(() => json(history))
+  const root = page.document.querySelector<HTMLElement>("#overview-go-allowance")!
+  const feature = mountGoAllowanceHistory(root)
+  const range: TrafficRange = { start, end, bucketMs: bucketSeconds * 1_000, preset: "last", label: "Last 6 hours" }
+  const doc = page.document
+  try {
+    feature.render(makeSnapshot(now), range, false)
+    await waitForText(doc.querySelector("#go-allowance-status"), /Recorded|No recent fetch/, "gap history did not load")
+    doc.querySelector<HTMLButtonElement>('[data-go-allowance-view="level"]')!.click()
+    const chart = doc.querySelector<HTMLElement>("#go-allowance-chart")!
+    const solid = chart.querySelector<SVGPathElement>(".go-allowance-series.rolling:not(.gap-connector)")!
+    assert.equal((solid.getAttribute("d") ?? "").match(/M/g)?.length, 2)
+    const connector = chart.querySelector<SVGPathElement>(".go-allowance-series.gap-connector.rolling")
+    assert.ok(connector)
+    assert.match(connector.getAttribute("d") ?? "", /^M[\d.]+,[\d.]+L[\d.]+,[\d.]+$/)
+    assert.match(doc.querySelector("[data-go-allowance-chart-note]")?.textContent ?? "", /dashed lines cross gaps to join recorded levels/)
+    const tooltip = doc.querySelector<HTMLElement>("#go-allowance-tooltip")!
+    chart.dispatchEvent(new page.window.MouseEvent("pointermove", { clientX: 110, clientY: 118, bubbles: true }) as unknown as Event)
+    assert.equal(tooltip.hidden, true)
+    chart.dispatchEvent(new page.window.MouseEvent("pointermove", { clientX: 142, clientY: 118, bubbles: true }) as unknown as Event)
+    assert.equal(tooltip.hidden, false)
+    assert.match(tooltip.textContent ?? "", /used/)
+  } finally {
+    feature.destroy()
+    await page.close()
+  }
+})
+
 test("cumulative lines restart after an unobserved gap", async () => {
   const page = openPage()
   page.setFetch(overviewFetch((url) => usageHistoryResponse(url, (range) => ({

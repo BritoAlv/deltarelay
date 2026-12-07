@@ -51,6 +51,7 @@ export interface GoAllowanceHistoryFeature {
 
 interface ChartLayout {
   width: number
+  height: number
   left: number
   right: number
   startMs: number
@@ -59,7 +60,16 @@ interface ChartLayout {
   count: number
   xCenter: (index: number) => number
   observedIndices: number[]
+  hits: ChartHit[]
 }
+
+interface ChartHit {
+  index: number
+  x: number
+  y: number
+}
+
+const hitRadius = 12
 
 interface NoticeMessage {
   html: string
@@ -528,6 +538,7 @@ export function mountGoAllowanceHistory(root: HTMLElement): GoAllowanceHistoryFe
     const limitLine = `<line class="go-allowance-limit" x1="${left}" x2="${right}" y1="${limitY.toFixed(1)}" y2="${limitY.toFixed(1)}"/><text class="go-allowance-limit-label" x="${right}" y="${limitLabelY.toFixed(1)}" text-anchor="end">${escapeHtml(limitLabel)}</text>`
     const zeroLine = view === "cumulative" ? `<line class="chart-zero" x1="${left}" x2="${right}" y1="${y(0).toFixed(1)}" y2="${y(0).toFixed(1)}"/>` : ""
     let seriesMarkup = ""
+    const hits: ChartHit[] = []
     if (view === "level") {
       for (const window of usageHistoryWindows) {
         const points: { index: number; level: number }[] = []
@@ -536,14 +547,19 @@ export function mountGoAllowanceHistory(root: HTMLElement): GoAllowanceHistoryFe
           if (level !== null) points.push({ index, level })
         }
         let path = ""
-        let previous: number | null = null
+        let connectors = ""
+        let previous: ChartHit | null = null
         for (const { index, level } of points) {
           const x = xCenter(index)
           const position = y(level / 100)
-          path += `${previous !== null && index === previous + 1 ? "L" : "M"}${x.toFixed(1)},${position.toFixed(1)}`
-          previous = index
+          if (previous !== null && index !== previous.index + 1) {
+            connectors += `M${previous.x.toFixed(1)},${previous.y.toFixed(1)}L${x.toFixed(1)},${position.toFixed(1)}`
+          }
+          path += `${previous !== null && index === previous.index + 1 ? "L" : "M"}${x.toFixed(1)},${position.toFixed(1)}`
+          previous = { index, x, y: position }
+          hits.push(previous)
         }
-        const dots = points.map(({ index, level }) => `<circle class="go-allowance-dot ${window}" cx="${xCenter(index).toFixed(1)}" cy="${y(level / 100).toFixed(1)}" r="1.9"/>`).join("")
+        const dots = points.map(({ index, level }) => `<circle class="go-allowance-dot ${window}" cx="${xCenter(index).toFixed(1)}" cy="${y(level / 100).toFixed(1)}" r="3"/>`).join("")
         const diamonds = points
           .filter(({ index }) => account.buckets[index]![window].limited === true)
           .map(({ index, level }) => {
@@ -551,7 +567,7 @@ export function mountGoAllowanceHistory(root: HTMLElement): GoAllowanceHistoryFe
             const position = y(level / 100)
             return `<path class="go-allowance-limit-dot" d="M${x.toFixed(1)},${(position - 4).toFixed(1)} L${(x + 4).toFixed(1)},${position.toFixed(1)} L${x.toFixed(1)},${(position + 4).toFixed(1)} L${(x - 4).toFixed(1)},${position.toFixed(1)} Z"/>`
           }).join("")
-        seriesMarkup += `<path class="go-allowance-series ${window}" d="${path}"/>${dots}${diamonds}`
+        seriesMarkup += `<path class="go-allowance-series ${window}" d="${path}"/>${connectors ? `<path class="go-allowance-series gap-connector ${window}" d="${connectors}"/>` : ""}${dots}${diamonds}`
       }
       seriesMarkup += resetIndices(account).map((index) => {
         const x = xTime(Date.parse(account.buckets[index]!.start))
@@ -584,7 +600,7 @@ export function mountGoAllowanceHistory(root: HTMLElement): GoAllowanceHistoryFe
         const lastIndex = observedIndices[observedIndices.length - 1]
         const lastEnd = lastIndex === undefined
           ? ""
-          : `<circle class="go-allowance-end-dot ${window}" cx="${xTime(observedEnd(account.buckets[lastIndex]!, history)).toFixed(1)}" cy="${y(cumulative[window][lastIndex]! / 100).toFixed(1)}" r="2.4"/>`
+          : `<circle class="go-allowance-end-dot ${window}" cx="${xTime(observedEnd(account.buckets[lastIndex]!, history)).toFixed(1)}" cy="${y(cumulative[window][lastIndex]! / 100).toFixed(1)}" r="3.2"/>`
         seriesMarkup += `<path class="go-allowance-series ${window}" d="${path}"/>${connectors ? `<path class="go-allowance-series gap-connector ${window}" d="${connectors}"/>` : ""}${lastEnd}`
       }
     }
@@ -621,7 +637,7 @@ export function mountGoAllowanceHistory(root: HTMLElement): GoAllowanceHistoryFe
       paused,
       error,
     }))
-    layout = { width, left, right, startMs, endMs, bucketMs, count, xCenter, observedIndices }
+    layout = { width, height, left, right, startMs, endMs, bucketMs, count, xCenter, observedIndices, hits }
     lastWidth = width
     lastHeight = height
     const previous = activeIndex
@@ -758,7 +774,22 @@ export function mountGoAllowanceHistory(root: HTMLElement): GoAllowanceHistoryFe
   function chartIndex(event: PointerEvent): number {
     if (!layout) return -1
     const rect = chart.getBoundingClientRect()
-    const x = (event.clientX - rect.left) * (layout.width / (rect.width || layout.width))
+    const scaleX = layout.width / (rect.width || layout.width)
+    const scaleY = layout.height / (rect.height || layout.height)
+    const x = (event.clientX - rect.left) * scaleX
+    if (view === "level") {
+      const pointerY = (event.clientY - rect.top) * scaleY
+      let nearest = -1
+      let distance = hitRadius
+      for (const hit of layout.hits) {
+        const offset = Math.hypot(hit.x - x, hit.y - pointerY)
+        if (offset <= distance) {
+          nearest = hit.index
+          distance = offset
+        }
+      }
+      return nearest
+    }
     if (x < layout.left || x > layout.right) return -1
     const ratio = (x - layout.left) / Math.max(1, layout.right - layout.left)
     const at = layout.startMs + ratio * (layout.endMs - layout.startMs)

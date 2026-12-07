@@ -191,7 +191,7 @@ export function chartTitle(view: GoAllowanceView): string {
 }
 
 export function chartDescription(view: GoAllowanceView, scale: GoAllowanceScale): string {
-  if (view === "level") return "Meter level as recorded at each bucket (0–100%). A downward jump is a reset; a gap is unrecorded time, not 0%."
+  if (view === "level") return "Meter level as recorded at each bucket (0–100%). A downward jump is a reset; dashed segments cross unobserved time, which is not 0%."
   const base = "Sum of recorded bucket consumption. 100% = one allowance. A reset inside the range can push the total above 100%; unobserved time is excluded."
   if (scale === "all") {
     const names = usageHistoryWindows.map((window) => usageWindowLabels[window])
@@ -202,7 +202,7 @@ export function chartDescription(view: GoAllowanceView, scale: GoAllowanceScale)
 
 export function chartNote(view: GoAllowanceView): string {
   return view === "level"
-    ? "Hatched bands are unobserved time; lines break across gaps. Dotted verticals mark reset drops; diamonds mark observations at the limit."
+    ? "Hatched bands are unobserved time; dashed lines cross gaps to join recorded levels. Dotted verticals mark reset drops; diamonds mark observations at the limit."
     : "Dashed segments cross unobserved gaps and carry the recorded total, not a zero. The line ends at the recorded total."
 }
 
@@ -218,7 +218,7 @@ export function chartAriaLabel(input: ChartAriaInput): string {
     : `Observed ${span(state.observedSeconds)} of ${span(state.spanSeconds)}; totals cover observed buckets only.`
   const latestText = latest ? `Latest recorded observation ended ${formatDateTime(latest.end)}.` : "No recorded observation."
   const chartText = view === "level"
-    ? "Chart shows meter level at each recorded bucket from 0 to 100 percent; lines break across gaps."
+    ? "Chart shows meter level at each recorded bucket from 0 to 100 percent; dashed lines join recorded levels across unobserved gaps."
     : scale === "all"
       ? "Chart shows cumulative consumption for all allowances on a shared scale."
       : `Chart shows cumulative consumption for the ${usageWindowLabels[scale]} allowance only, with 100% at one allowance.`
