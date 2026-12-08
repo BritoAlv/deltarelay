@@ -4,8 +4,10 @@ from pathlib import Path
 import tempfile
 import unittest
 
-import supervision.history as history
+from config_io import read_config, write_config
 from remote_provider import ProviderError
+import supervision.history as history
+from supervision import runtime_paths
 
 
 TOTAL_KEYS = history.TOTAL_KEYS
@@ -105,6 +107,98 @@ class HistoryTest(unittest.TestCase):
                 'opencode_service_file': str(self.local / 'state/opencode/service.json'),
                 'remote': {'command': ['/bin/true'], 'config_file': str(self.local / 'provider.json')},
                 'components': {'gateway': {'command': command, 'pid_file': str(self.local / 'gateway.pid')}}}
+
+    def point_profile(self, name):
+        path = self.profiles / name
+        path.mkdir(mode=0o700)
+        os.symlink(f'remote-hosts/{name}', self.project / '.runtime' / 'current')
+
+    def portable_config(self, host='release-test'):
+        command = ['@engine', 'gateway', '--local-token-file', 'config/local.token',
+                   '--stats-file', 'state/dashboard-stats.json',
+                   '--capture-dir', 'state/captures']
+        if host is not None:
+            command.extend(('--history-host', host))
+        return {
+            'version': 1,
+            'project_root': '.',
+            'profile': 'state',
+            'relay_url': 'http://127.0.0.1:18787',
+            'gateway_url': 'http://127.0.0.1:18788',
+            'relay_token_file': 'config/relay.token',
+            'local_token_file': 'config/local.token',
+            'relay_state_file': 'state/relay-state.json',
+            'remote': {'command': ['/bin/true'], 'config_file': 'config/provider.json'},
+            'components': {
+                'dashboard': {
+                    'command': ['@engine', 'dashboard', '--local-token-file', 'config/local.token',
+                                '--assets', '@assets', '--control-socket', 'state/control/supervisor.sock'],
+                    'pid_file': 'state/dashboard.pid', 'port': 18790,
+                },
+                'gateway': {'command': command, 'pid_file': 'state/gateway.pid', 'port': 18788},
+            },
+        }
+
+    def test_configure_preserves_portable_toml_and_explicit_history_host(self):
+        self.point_profile('alpha')
+        config = self.portable_config(host='release-test')
+        config_file = self.project / 'supervisor.toml'
+        write_config(config_file, config)
+        original = config_file.read_bytes()
+        updated = history.configure(self.project, config_file, runtime_paths.resolve_config(config, config_file),
+                                    report=lambda _: None)
+        self.assertEqual(config_file.read_bytes(), original)
+        self.assertEqual(read_config(config_file), config)
+        saved = read_config(config_file)
+        command = saved['components']['gateway']['command']
+        self.assertEqual(command[command.index('--history-host') + 1], 'release-test')
+        dashboard = saved['components']['dashboard']['command']
+        self.assertEqual(dashboard[0], '@engine')
+        self.assertEqual(dashboard[dashboard.index('--assets') + 1], '@assets')
+        self.assertEqual(saved['profile'], 'state')
+        resolved = updated['components']['gateway']['command']
+        self.assertEqual(resolved[resolved.index('--history-host') + 1], 'release-test')
+        self.assertEqual(resolved[resolved.index('--stats-file') + 1],
+                         str(self.project / 'state/dashboard-stats.json'))
+
+    def test_configure_adds_missing_history_host_without_baking_resolved_paths(self):
+        self.point_profile('alpha')
+        config = self.portable_config(host=None)
+        config_file = self.project / 'supervisor.toml'
+        write_config(config_file, config)
+        updated = history.configure(self.project, config_file, runtime_paths.resolve_config(config, config_file),
+                                    report=lambda _: None)
+        saved = read_config(config_file)
+        command = saved['components']['gateway']['command']
+        self.assertEqual(command[command.index('--history-host') + 1], 'alpha')
+        self.assertEqual(command[0], '@engine')
+        self.assertEqual(command[command.index('--stats-file') + 1], 'state/dashboard-stats.json')
+        self.assertEqual(command[command.index('--capture-dir') + 1], 'state/captures')
+        dashboard = saved['components']['dashboard']['command']
+        self.assertEqual(dashboard[0], '@engine')
+        self.assertEqual(dashboard[dashboard.index('--assets') + 1], '@assets')
+        self.assertEqual(saved['profile'], 'state')
+        text = config_file.read_text()
+        self.assertIn('"@engine"', text)
+        self.assertIn('"@assets"', text)
+        self.assertNotIn(str(self.project), text)
+        resolved = updated['components']['gateway']['command']
+        self.assertEqual(resolved[0], str(runtime_paths.engine_path()))
+        self.assertEqual(resolved[resolved.index('--stats-file') + 1],
+                         str(self.project / 'state/dashboard-stats.json'))
+
+    def test_active_host_prefers_the_gateway_flag(self):
+        self.point_profile('alpha')
+        config = self.portable_config(host='release-test')
+        self.assertEqual(history.active_host(self.project, config), 'release-test')
+        command = config['components']['gateway']['command']
+        command[command.index('--history-host')] = '--history-host=release-test'
+        command.pop(command.index('--history-host=release-test') + 1)
+        self.assertEqual(history.active_host(self.project, config), 'release-test')
+        config = self.portable_config(host=None)
+        self.assertEqual(history.active_host(self.project, config), 'alpha')
+        (self.project / '.runtime/current').unlink()
+        self.assertEqual(history.active_host(self.project, config), 'local')
 
     def test_rewrite_gateway_history_uses_shared_paths_and_host(self):
         config = self.config(host='old')

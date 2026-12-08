@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from remote_provider import ProviderError
-from supervision import launcher
+from supervision import launcher, runtime_paths
 from supervision.control import controller_status
 from test_support import configure_provider
 
@@ -148,15 +148,52 @@ class LauncherTest(unittest.TestCase):
         self.save()
         with patch.dict(os.environ, {'REMOTE_PROVIDER_TOKEN': 'opted-in', 'OPENAI_API_KEY': 'private'}):
             launcher.start(self.root, self.path, no_dashboard=True, no_desktop=True)
-        build.assert_called_once_with(self.root, report=None, dashboard=False)
+        build.assert_called_once_with(runtime_paths.code_root(), report=None, dashboard=False)
         args = popen.call_args.args[0]
-        self.assertEqual(args[:2], [sys.executable, '-B'])
+        self.assertEqual(args[:3], [sys.executable, '-B',
+                                    str(runtime_paths.code_root() / 'deploy/supervisor.py')])
         self.assertIn(str(self.path), args)
         self.assertIn('--no-dashboard', args)
         self.assertIn('--no-desktop', args)
         self.assertTrue(popen.call_args.kwargs['start_new_session'])
+        self.assertEqual(popen.call_args.kwargs['cwd'], self.root)
         self.assertEqual(popen.call_args.kwargs['env']['REMOTE_PROVIDER_TOKEN'], 'opted-in')
         self.assertNotIn('OPENAI_API_KEY', popen.call_args.kwargs['env'])
+
+    @patch('builtins.print')
+    @patch.object(launcher.subprocess, 'Popen')
+    @patch.object(launcher, 'prepare_build')
+    @patch.object(launcher, 'controller_status', side_effect=[None, {'version': 2}])
+    @patch.object(runtime_paths, 'frozen', return_value=False)
+    def test_source_mode_uses_code_root_when_project_root_has_no_cmd(self, frozen, status, build, popen, output):
+        data = self.root / 'data'
+        data.mkdir(mode=0o700)
+        self.config['project_root'] = str(data)
+        self.save()
+        launcher.start(data, self.path, no_dashboard=True, no_desktop=True)
+        code = runtime_paths.code_root()
+        self.assertFalse((data / 'cmd').exists())
+        build.assert_called_once_with(code, report=None, dashboard=False)
+        args = popen.call_args.args[0]
+        self.assertEqual(args[:3], [sys.executable, '-B', str(code / 'deploy/supervisor.py')])
+        self.assertEqual(popen.call_args.kwargs['cwd'], data)
+        self.assertNotIn(str(data / 'cmd'), ' '.join(args))
+
+    @patch('builtins.print')
+    @patch.object(launcher.subprocess, 'Popen')
+    @patch.object(launcher, 'prepare_build')
+    @patch.object(launcher, 'controller_status', side_effect=[None, {'version': 2}])
+    @patch.object(runtime_paths, 'frozen', return_value=True)
+    def test_frozen_mode_uses_internal_supervisor_and_skips_builds(self, frozen, status, build, popen, output):
+        data = self.root / 'data'
+        self.config['project_root'] = str(data)
+        self.save()
+        launcher.start(self.root, self.path, no_dashboard=True, no_desktop=True)
+        build.assert_not_called()
+        args = popen.call_args.args[0]
+        self.assertEqual(args[:2], [sys.executable, '--internal-supervisor'])
+        self.assertEqual(args[args.index('--config') + 1], str(self.path))
+        self.assertEqual(popen.call_args.kwargs['cwd'], data)
 
     @patch.object(launcher.subprocess, 'Popen')
     @patch.object(launcher, 'prepare_build')
@@ -166,7 +203,7 @@ class LauncherTest(unittest.TestCase):
         self.save()
         messages = []
         launcher.start(self.root, self.path, no_desktop=True, report=messages.append)
-        build.assert_called_once_with(self.root, report=messages.append)
+        build.assert_called_once_with(runtime_paths.code_root(), report=messages.append)
         self.assertIn('Starting persistent local supervisor', messages)
         self.assertIn('Dashboard: http://127.0.0.1:8790', messages)
         self.assertTrue(any('Network recovery continues' in message for message in messages))
