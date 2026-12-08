@@ -1,8 +1,11 @@
 """Install a stable ``deltarelay`` command without a package index.
 
-The installed file is a tiny POSIX shell launcher, not a copy of the checkout.
-It pins the checkout and Python interpreter used for installation, so service
-management and configuration stay exactly where the repository put them.
+In a checkout the installed file is a tiny POSIX shell launcher, not a copy of
+the source. It pins the checkout and Python interpreter used for installation,
+so service management and configuration stay exactly where the repository put
+them. In a frozen release it is a symlink to the release launcher (never to the
+internal ``deltarelay-python`` bundle), so inherited PyInstaller state is
+cleared before every invocation.
 """
 
 import os
@@ -88,6 +91,31 @@ def wrapper(project, python):
     )
 
 
+def frozen_command():
+    """The user-facing command for this frozen release, preferring its launcher.
+
+    ``sys.executable`` inside a release is ``bin/deltarelay-python``. Point an
+    installed command at the stable ``current/bin/deltarelay`` launcher instead,
+    so it both clears inherited PyInstaller state and survives version switches.
+    Older flat bundles without a launcher keep working as before.
+    """
+    executable = Path(sys.executable).resolve()
+    launcher = executable.parent / 'deltarelay'
+    if not launcher.is_file() or not os.access(launcher, os.X_OK):
+        return executable
+    root = runtime_paths.release_root()
+    if root is not None:
+        stable = root / 'current/bin/deltarelay'
+        if stable.is_file() or stable.is_symlink():
+            return stable
+    return launcher
+
+
+def command_target():
+    """The path a managed CLI entry should execute."""
+    return frozen_command() if runtime_paths.frozen() else Path(sys.executable).resolve()
+
+
 def managed(path):
     """Read only enough of an existing file to prove this installer owns it."""
     try:
@@ -98,10 +126,10 @@ def managed(path):
 
 
 def install_symlink(*, bin_dir=None, name='deltarelay', force=False):
-    """Install a bundle command as a symlink to the running executable."""
+    """Install a bundle command as a symlink to the release launcher."""
     if not NAME.fullmatch(name):
         raise ProviderError('cli_name_invalid')
-    executable = Path(sys.executable).resolve()
+    executable = command_target()
     if not safe_path(executable):
         raise ProviderError('cli_path_invalid')
     directory = target_path(bin_dir, name).parent
@@ -110,7 +138,7 @@ def install_symlink(*, bin_dir=None, name='deltarelay', force=False):
     directory.mkdir(mode=0o755, parents=True, exist_ok=True)
     target = directory / name
     if target.is_symlink():
-        if target.resolve() != executable and not force:
+        if os.path.realpath(target) != os.path.realpath(executable) and not force:
             raise ProviderError('cli_target_exists')
     elif target.exists():
         if not target.is_file() or not managed(target) and not force:
@@ -164,13 +192,13 @@ def install(project, *, bin_dir=None, name='deltarelay', python=None, force=Fals
 
 
 def uninstall_symlink(*, bin_dir=None, name='deltarelay'):
-    """Remove only a bundle command that points at this executable."""
+    """Remove only a bundle command that points at this release launcher."""
     if not NAME.fullmatch(name):
         raise ProviderError('cli_name_invalid')
     target = target_path(bin_dir, name)
     if not target.exists() and not target.is_symlink():
         return None
-    if not target.is_symlink() or target.resolve() != Path(sys.executable).resolve():
+    if not target.is_symlink() or os.path.realpath(target) != os.path.realpath(command_target()):
         raise ProviderError('cli_target_not_managed')
     target.unlink()
     return target

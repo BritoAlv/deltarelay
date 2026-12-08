@@ -1,14 +1,14 @@
 # Manual releases and isolated profiles
 
 DeltaRelay can run from a self-contained release instead of the source checkout.
-The release contains only two binaries and TOML configuration; it does not need
+The release contains three binaries and TOML configuration; it does not need
 the source tree at runtime.
 
 ## Build a release
 
 ```sh
 make release-deps   # one-time: pinned PyInstaller in .venv-release
-make release        # .release/versions/<id>/bin/{deltarelay,deltarelay-engine}
+make release        # .release/versions/<id>/bin/{deltarelay,deltarelay-python,deltarelay-engine}
                     # plus dist/deltarelay-<id>-linux-amd64.tar.gz
 make release-local  # same, without the portable tarball
 ```
@@ -43,12 +43,14 @@ This machine has two profiles:
   directory `/root/.local/share/deltarelay/release-test` on port `18787`.
 
 The desktop launcher exposes both as **DeltaRelay Web** and
-**DeltaRelay Test**. The installed command is:
+**DeltaRelay Test**. Use the release launcher directly; it is the command:
 
 ```sh
-~/.local/bin/deltarelay status --config <profile>/supervisor.toml
-~/.local/bin/deltarelay start  --config <profile>/supervisor.toml --no-frontend
+.release/current/bin/deltarelay status --config <profile>/supervisor.toml
+.release/current/bin/deltarelay start  --config <profile>/supervisor.toml --no-frontend
 ```
+
+For the test bundle, replace `.release` with `.release-test`.
 
 A missing explicit config path is initialized on first `start`. Use separate
 config directories for separate tokens/state, and choose non-conflicting ports
@@ -60,9 +62,18 @@ The `dist/` tarball contains only:
 
 ```text
 bin/deltarelay
+bin/deltarelay-python
 bin/deltarelay-engine
 README.txt
 ```
+
+`bin/deltarelay` is a native launcher. It removes inherited PyInstaller
+`_PYI_*`, `_MEIPASS`, `PYTHONHOME`, and `PYTHONPATH` variables, strips only
+`_MEI` entries from `LD_LIBRARY_PATH`, sets
+`PYINSTALLER_RESET_ENVIRONMENT=1`, and then executes its sibling
+`bin/deltarelay-python`. This makes the launcher safe even when an OpenCode
+shell was started by an older release supervisor and still carries a stale
+runtime path.
 
 Extract it anywhere and run `bin/deltarelay start`. First run creates
 `config/` and `state/` under the extracted folder and opens the dashboard for
@@ -99,7 +110,9 @@ It writes a log and result under the release root. The production source
 configuration remains at `~/.config/deltarelay/supervisor.json` and the source
 launcher at `./deltarelay`; those are the rollback path.
 
-The installed `~/.local/bin/deltarelay` wrapper clears inherited PyInstaller
-`_MEI`/`LD_LIBRARY_PATH` variables before executing the bundle. This matters
-when a shell was started by the release supervisor: a stale `_MEI` path makes
-a new one-file execution fail before Python starts.
+The release launcher inside `bin/` clears inherited PyInstaller
+`_MEI`/`LD_LIBRARY_PATH` variables before executing the bundle. No wrapper
+outside the release is required. A stale `_MEI` path in a shell started by an
+older supervisor is harmless: the launcher discards it before Python starts.
+The frozen `install-cli` command, if used, creates a symlink to
+`.release/current/bin/deltarelay` rather than to the Python bundle.
