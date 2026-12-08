@@ -37,18 +37,77 @@ def _executable():
     return path if path.is_absolute() else (Path.cwd() / path).resolve()
 
 
+def _absolute_executable():
+    """The invocation path with symlinks intact."""
+    path = Path(sys.executable)
+    if not path.is_absolute():
+        path = Path.cwd() / path
+    return Path(os.path.abspath(path))
+
+
+def _bundle_root(bundle):
+    """Map a flat/current/versions bundle directory to its release root."""
+    if bundle.name == 'current':
+        return bundle.parent
+    if bundle.parent.name == 'versions':
+        return bundle.parent.parent
+    return bundle
+
+
+def _explicit_layout_root(executable):
+    """Return a root only when the path shows a current/versions level."""
+    if executable.parent.name != 'bin':
+        return None
+    bundle = executable.parent.parent
+    if bundle.name == 'current' or bundle.parent.name == 'versions':
+        return _bundle_root(bundle)
+    return None
+
+
+def _layout_root(executable):
+    """Derive a root from the executable path when no engine marker exists."""
+    if executable.parent.name == 'bin':
+        return _bundle_root(executable.parent.parent)
+    return executable.parent
+
+
+def _engine_root(executable):
+    """Find the nearest directory that ships ``bin/deltarelay-engine``."""
+    for parent in executable.parents:
+        if (parent / 'bin/deltarelay-engine').is_file():
+            return _bundle_root(parent)
+    return None
+
+
 def release_root():
     """Locate the bundle root, or ``None`` for a source checkout."""
     override = os.environ.get('DELTARELAY_RELEASE_ROOT')
     if override:
         return Path(override).expanduser().resolve()
-    executable = _executable().resolve()
-    for parent in executable.parents:
-        if any((parent / 'config/deltarelay' / name).is_file() for name in CONFIG_SUFFIXES):
-            return parent
-    if frozen():
-        return executable.parents[2]
-    return None
+    absolute = _absolute_executable()
+    try:
+        resolved = absolute.resolve()
+    except (OSError, RuntimeError):
+        resolved = absolute
+    # Configuration remains the strongest evidence once first-run setup ran.
+    for executable in (absolute, resolved):
+        for parent in executable.parents:
+            if any((parent / 'config/deltarelay' / name).is_file() for name in CONFIG_SUFFIXES):
+                return parent
+    if not frozen():
+        return None
+    for executable in (absolute, resolved):
+        root = _engine_root(executable)
+        if root is not None:
+            return root
+    # First run without an engine marker: current/versions layouts still carry
+    # enough structure to locate the release, even on the unresolved invocation
+    # path. A flat symlink from PATH falls through to the resolved bundle.
+    for executable in (absolute, resolved):
+        root = _explicit_layout_root(executable)
+        if root is not None:
+            return root
+    return _layout_root(resolved)
 
 
 def code_root():

@@ -26,6 +26,75 @@ class RuntimePathsTest(unittest.TestCase):
         self.addCleanup(environment.stop)
         os.environ.pop('DELTARELAY_RELEASE_ROOT', None)
 
+    def binary(self, directory):
+        """Create a bundle bin directory with the executable and its engine."""
+        directory.mkdir(parents=True, exist_ok=True)
+        executable = directory / 'deltarelay'
+        executable.write_text('')
+        (directory / 'deltarelay-engine').write_text('')
+        return executable
+
+    def frozen_root(self, executable):
+        with patch.object(sys, 'frozen', True, create=True), \
+                patch.object(sys, 'executable', str(executable)):
+            return runtime_paths.release_root()
+
+    def test_release_root_flat_layout_works_before_configuration_exists(self):
+        release = self.root / 'release'
+        executable = self.binary(release / 'bin')
+        self.assertFalse((release / 'config').exists())
+        with patch.object(sys, 'frozen', True, create=True), \
+                patch.object(sys, 'executable', str(executable)):
+            self.assertEqual(runtime_paths.release_root(), release)
+            self.assertEqual(runtime_paths.code_root(), release)
+            self.assertEqual(runtime_paths.engine_path(), release / 'bin/deltarelay-engine')
+
+    def test_release_root_current_layout_uses_the_unresolved_invocation_path(self):
+        release = self.root / 'release'
+        executable = self.binary(release / 'current/bin')
+        self.assertEqual(self.frozen_root(executable), release)
+
+    def test_release_root_versions_layout_skips_the_version_level(self):
+        release = self.root / 'release'
+        executable = self.binary(release / 'versions/build-1/bin')
+        self.assertEqual(self.frozen_root(executable), release)
+
+    def test_release_root_current_symlink_resolves_to_the_release_root(self):
+        release = self.root / 'release'
+        target = self.binary(release / 'versions/build-2/bin')
+        (release / 'current').symlink_to(target.parent.parent, target_is_directory=True)
+        executable = release / 'current/bin/deltarelay'
+        self.assertEqual(self.frozen_root(executable), release)
+
+    def test_release_root_layout_fallbacks_work_without_an_engine_marker(self):
+        release = self.root / 'release'
+        for relative in ('bin', 'current/bin', 'versions/build-3/bin'):
+            with self.subTest(relative=relative):
+                executable = release / relative / 'deltarelay'
+                executable.parent.mkdir(parents=True, exist_ok=True)
+                executable.write_text('')
+                self.assertEqual(self.frozen_root(executable), release)
+
+    def test_release_root_symlinked_launcher_from_path_finds_its_bundle(self):
+        release = self.root / 'release'
+        target = self.binary(release / 'bin')
+        launcher = self.root / 'home/.local/bin/deltarelay'
+        launcher.parent.mkdir(parents=True)
+        launcher.symlink_to(target)
+        self.assertEqual(self.frozen_root(launcher), release)
+
+    def test_release_root_env_override_and_source_fallback(self):
+        release = self.root / 'release'
+        with patch.object(runtime_paths, 'frozen', return_value=False), \
+                patch.dict(os.environ, {'DELTARELAY_RELEASE_ROOT': str(release)}):
+            self.assertEqual(runtime_paths.release_root(), release)
+        executable = self.binary(release / 'bin')
+        with patch.object(runtime_paths, 'frozen', return_value=False), \
+                patch.object(sys, 'executable', str(executable)), \
+                patch.dict(os.environ):
+            os.environ.pop('DELTARELAY_RELEASE_ROOT', None)
+            self.assertIsNone(runtime_paths.release_root())
+
     def test_source_placeholders_expand_from_the_checkout(self):
         config_file = self.root / 'config/supervisor.toml'
         config_file.parent.mkdir()
