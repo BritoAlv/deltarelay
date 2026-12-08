@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import install_cli
 from remote_provider import ProviderError
@@ -76,6 +77,27 @@ class InstallCliTest(unittest.TestCase):
             install_cli.install(PROJECT, bin_dir=file, python=sys.executable)
         with self.assertRaisesRegex(ProviderError, '^cli_python_invalid$'):
             self.install(python=self.root / 'missing-python')
+
+    def test_frozen_install_points_at_the_stable_release_launcher(self):
+        release = self.root / 'release'
+        version_bin = release / 'versions/v1/bin'
+        version_bin.mkdir(parents=True)
+        launcher = version_bin / 'deltarelay'
+        launcher.write_text('launcher')
+        launcher.chmod(0o755)
+        python_bundle = version_bin / 'deltarelay-python'
+        python_bundle.write_text('bundle')
+        python_bundle.chmod(0o755)
+        (version_bin / 'deltarelay-engine').write_text('engine')
+        (release / 'current').symlink_to(Path('versions/v1'))
+        bin_dir = self.root / 'bin'
+        with patch.object(sys, 'frozen', True, create=True), \
+                patch.object(sys, 'executable', str(python_bundle)):
+            target = install_cli.install(PROJECT, bin_dir=bin_dir)
+            self.assertEqual(target, bin_dir / 'deltarelay')
+            self.assertEqual(os.readlink(target), str(release / 'current/bin/deltarelay'))
+            self.assertEqual(install_cli.uninstall(bin_dir=bin_dir), target)
+            self.assertFalse(target.exists() or target.is_symlink())
 
     def test_uninstall_removes_only_the_managed_launcher(self):
         target = self.install()

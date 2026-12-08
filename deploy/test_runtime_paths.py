@@ -27,10 +27,11 @@ class RuntimePathsTest(unittest.TestCase):
         os.environ.pop('DELTARELAY_RELEASE_ROOT', None)
 
     def binary(self, directory):
-        """Create a bundle bin directory with the executable and its engine."""
+        """Create a release bin directory with launcher, Python bundle, and engine."""
         directory.mkdir(parents=True, exist_ok=True)
         executable = directory / 'deltarelay'
         executable.write_text('')
+        (directory / 'deltarelay-python').write_text('')
         (directory / 'deltarelay-engine').write_text('')
         return executable
 
@@ -122,9 +123,9 @@ class RuntimePathsTest(unittest.TestCase):
         self.assertEqual(config['components']['openchamber']['command'],
                          [str(PROJECT / 'deploy/openchamber/start-openchamber.sh')])
 
-    def test_frozen_placeholders_use_the_release_executable(self):
+    def test_frozen_placeholders_use_the_release_python_bundle(self):
         release = self.root / 'release'
-        executable = release / 'bin/deltarelay'
+        executable = release / 'bin/deltarelay-python'
         config_file = release / 'config/deltarelay/supervisor.toml'
         config_file.parent.mkdir(parents=True)
         write_config(config_file, {

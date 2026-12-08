@@ -3,19 +3,21 @@
 
 Produces an installed tree under ``.release`` by default::
 
-    .release/versions/<id>/bin/deltarelay
-    .release/versions/<id>/bin/deltarelay-engine
+    .release/versions/<id>/bin/deltarelay         # native launcher
+    .release/versions/<id>/bin/deltarelay-python  # PyInstaller bundle
+    .release/versions/<id>/bin/deltarelay-engine  # Go engine
     .release/current -> versions/<id>
 
 and a portable tarball under ``dist/``::
 
     dist/deltarelay-<id>-linux-amd64.tar.gz
 
-Both binaries are self-contained: the dashboard is embedded in the Go engine
-and the PyInstaller bundle carries the supervisor, providers, OpenChamber
-launcher, and cross-built remote helpers. Never write ``bin/`` and never run
-this against a production checkout; only the dashboard build touches
-``web/dist`` in this worktree so the Go embed can pick it up.
+The launcher sanitizes inherited PyInstaller state before executing its sibling
+one-file bundle. All three binaries are self-contained: the dashboard is
+embedded in the Go engine and the PyInstaller bundle carries the supervisor,
+providers, OpenChamber launcher, and cross-built remote helpers. Never write
+``bin/`` and never run this against a production checkout; only the dashboard
+build touches ``web/dist`` in this worktree so the Go embed can pick it up.
 
 The PyInstaller environment is separate and pinned::
 
@@ -67,6 +69,10 @@ Extract this archive anywhere and start the supervisor from the extracted
 folder:
 
     bin/deltarelay start
+
+bin/deltarelay is a native launcher; it executes bin/deltarelay-python, the
+packaged supervisor/runtime. Always use bin/deltarelay so inherited PyInstaller
+temporary paths are cleared first.
 
 The first run creates configuration and state under the extracted folder
 (config/deltarelay/ and state/). Open the dashboard and use its setup flow to
@@ -212,6 +218,15 @@ def build_engine(staging: Path) -> None:
         cwd=REPO_ROOT, env=go_environment())
 
 
+def build_launcher(staging: Path) -> None:
+    go = require_tool('go')
+    bin_dir = staging / 'bin'
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    run([go, 'build', '-trimpath', '-o', str(bin_dir / 'deltarelay'),
+         './cmd/deltarelay-launch'],
+        cwd=REPO_ROOT, env=go_environment())
+
+
 def build_remote_helpers(staging: Path) -> None:
     go = require_tool('go')
     remote_dir = staging / 'remote'
@@ -248,10 +263,10 @@ def build_bundle(staging: Path) -> None:
          '--distpath', str(bundle_dir), '--workpath', str(work_dir),
          str(REPO_ROOT / 'tools' / 'deltarelay.spec')],
         cwd=REPO_ROOT, env=env)
-    built = bundle_dir / 'deltarelay'
+    built = bundle_dir / 'deltarelay-python'
     if not built.is_file():
         raise ReleaseError(f'PyInstaller did not produce {built}')
-    target = staging / 'bin' / 'deltarelay'
+    target = staging / 'bin' / 'deltarelay-python'
     shutil.move(str(built), str(target))
     target.chmod(0o700)
 
@@ -259,7 +274,7 @@ def build_bundle(staging: Path) -> None:
 def verify_installed_version(version_dir: Path) -> None:
     actual = sorted(str(path.relative_to(version_dir))
                     for path in version_dir.rglob('*') if path.is_file())
-    expected = ['bin/deltarelay', 'bin/deltarelay-engine']
+    expected = ['bin/deltarelay', 'bin/deltarelay-engine', 'bin/deltarelay-python']
     if actual != expected:
         raise ReleaseError(f'{version_dir} must contain only {expected}, '
                            f'found {actual}')
@@ -274,7 +289,7 @@ def install_version(staging: Path, out: Path, version_id: str, keep: int) -> Pat
         shutil.rmtree(version_dir)
     version_bin = version_dir / 'bin'
     version_bin.mkdir(parents=True, exist_ok=True)
-    for name in ('deltarelay', 'deltarelay-engine'):
+    for name in ('deltarelay', 'deltarelay-python', 'deltarelay-engine'):
         source = staging / 'bin' / name
         if not source.is_file():
             raise ReleaseError(f'missing staged binary: {source}')
@@ -316,6 +331,7 @@ def prune_versions(versions_dir: Path, current_version: Path, keep: int) -> None
 def tarball_members(version_dir: Path):
     return (
         ('deltarelay/bin/deltarelay', version_dir / 'bin' / 'deltarelay', 0o755),
+        ('deltarelay/bin/deltarelay-python', version_dir / 'bin' / 'deltarelay-python', 0o755),
         ('deltarelay/bin/deltarelay-engine', version_dir / 'bin' / 'deltarelay-engine', 0o755),
     )
 
@@ -409,7 +425,7 @@ def main(argv=None) -> int:
     build_id = f'{timestamp}-{commit}'
     version_id = args.version_id or build_id
     staging = args.out / '.build' / build_id
-    total = 6 if args.skip_dist else 7
+    total = 7 if args.skip_dist else 8
 
     log(f'DeltaRelay manual release {version_id}')
     log(f'  repository: {REPO_ROOT}')
@@ -445,6 +461,10 @@ def main(argv=None) -> int:
         build_engine(staging)
 
         number += 1
+        step(number, total, 'native release launcher')
+        build_launcher(staging)
+
+        number += 1
         step(number, total, 'remote helpers (linux/amd64, linux/arm64)')
         build_remote_helpers(staging)
 
@@ -476,12 +496,14 @@ def main(argv=None) -> int:
         pass
     elapsed = time.monotonic() - started
     current = args.out / 'current'
-    bundle = version_dir / 'bin' / 'deltarelay'
+    launcher = version_dir / 'bin' / 'deltarelay'
+    bundle = version_dir / 'bin' / 'deltarelay-python'
     engine = version_dir / 'bin' / 'deltarelay-engine'
     log()
     log('release complete')
     log(f'  version:  {version_id}')
     log(f'  current:  {current} -> {os.readlink(current)}')
+    log(f'  launcher: {launcher} ({launcher.stat().st_size / (1 << 20):.1f} MiB)')
     log(f'  bundle:   {bundle} ({bundle.stat().st_size / (1 << 20):.1f} MiB)')
     log(f'  engine:   {engine} ({engine.stat().st_size / (1 << 20):.1f} MiB)')
     if tarball is not None:

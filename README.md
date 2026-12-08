@@ -413,7 +413,10 @@ input and sync again to measure reuse; use a subcommand's `-h` for options.
 ## Development
 
 For the manual `.release` build, isolated test profile, portable tarball, and
-source/release parity workflow, see [manual releases](docs/RELEASE.md).
+source/release parity workflow, see [manual releases](docs/RELEASE.md). A
+release uses `bin/deltarelay` as a native launcher for the packaged
+`bin/deltarelay-python` bundle; the launcher clears inherited PyInstaller
+`_MEI` state, so no shell wrapper outside `.release` is needed.
 
 Run the complete offline test matrix with:
 

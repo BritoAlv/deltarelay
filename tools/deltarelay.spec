@@ -16,9 +16,10 @@ Manual build from the repository root with an isolated environment:
         tools/deltarelay.spec
 
 The spec embeds ``configs/upstreams.json`` and the six cross-built remote
-binaries under ``release_data/``. The resulting ``deltarelay`` executable
-needs no checkout, Python interpreter, or web sources at runtime. The Go
-engine is built separately (``go build -tags embedassets``).
+binaries under ``release_data/``. The resulting ``deltarelay-python`` executable
+needs no checkout, Python interpreter, or web sources at runtime. The native
+``deltarelay`` launcher and Go engine are built separately; always invoke the
+launcher so inherited PyInstaller state is cleared first.
 """
 
 import os
@@ -83,7 +84,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name='deltarelay',
+    name='deltarelay-python',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

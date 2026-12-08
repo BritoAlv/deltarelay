@@ -4,6 +4,11 @@ A configuration may use placeholders (``@engine``, ``@assets``,
 ``@provider-ssh``, ``@openchamber``) and paths relative to the configuration
 file. Resolution happens at load time so the same file works from a checkout
 and from a frozen ``.release`` bundle.
+
+Inside a frozen release ``sys.executable`` is the internal
+``bin/deltarelay-python`` bundle. The user-facing command is its sibling
+``bin/deltarelay`` launcher, which clears inherited PyInstaller state before
+executing the bundle.
 """
 
 import copy
