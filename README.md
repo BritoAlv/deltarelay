@@ -412,6 +412,9 @@ input and sync again to measure reuse; use a subcommand's `-h` for options.
 
 ## Development
 
+For the manual `.release` build, isolated test profile, portable tarball, and
+source/release parity workflow, see [manual releases](docs/RELEASE.md).
+
 Run the complete offline test matrix with:
 
 ```sh

@@ -1,0 +1,105 @@
+# Manual releases and isolated profiles
+
+DeltaRelay can run from a self-contained release instead of the source checkout.
+The release contains only two binaries and TOML configuration; it does not need
+the source tree at runtime.
+
+## Build a release
+
+```sh
+make release-deps   # one-time: pinned PyInstaller in .venv-release
+make release        # .release/versions/<id>/bin/{deltarelay,deltarelay-engine}
+                    # plus dist/deltarelay-<id>-linux-amd64.tar.gz
+make release-local  # same, without the portable tarball
+```
+
+Run the build from a source checkout. It builds the dashboard into `web/dist`
+so the Go engine can embed it; it never writes `bin/` and never restarts a
+running supervisor.
+
+The production checkout uses the same command to update its own `.release`
+directory. A separate development worktree can build a test release with:
+
+```sh
+python3 tools/release.py --out .release-test --dist .release-dist \
+  --version-id test
+```
+
+`.release/config/` is never rewritten by a release build. Update it only with
+an explicit profile/seed command.
+
+## Profiles
+
+Configurations are TOML. A profile is selected with `--config`; the same
+binaries serve every profile.
+
+This machine has two profiles:
+
+- **production** — `.release/config/deltarelay/supervisor.toml`, state under
+  `.runtime/codespace-test`, ports `8790/18788/18789/18787`, remote relay on
+  `8787`.
+- **release-test** — `.runtime/profiles/release-test/config/supervisor.toml`,
+  separate state/tokens, ports `19790/19788/19799/19787`, isolated remote
+  directory `/root/.local/share/deltarelay/release-test` on port `18787`.
+
+The desktop launcher exposes both as **DeltaRelay Web** and
+**DeltaRelay Test**. The installed command is:
+
+```sh
+~/.local/bin/deltarelay status --config <profile>/supervisor.toml
+~/.local/bin/deltarelay start  --config <profile>/supervisor.toml --no-frontend
+```
+
+A missing explicit config path is initialized on first `start`. Use separate
+config directories for separate tokens/state, and choose non-conflicting ports
+when running profiles at the same time.
+
+## Portable installation
+
+The `dist/` tarball contains only:
+
+```text
+bin/deltarelay
+bin/deltarelay-engine
+README.txt
+```
+
+Extract it anywhere and run `bin/deltarelay start`. First run creates
+`config/` and `state/` under the extracted folder and opens the dashboard for
+remote setup. The local machine does not need Python, Go, Node, or the source
+checkout. The remote machine needs Linux and SSH; the embedded Go installer and
+recovery helper mean it does not need Python.
+
+## Source development
+
+The same test profile can run from source for development:
+
+```sh
+uv run ./deltarelay start \
+  --config .runtime/profiles/release-test/config/supervisor.toml \
+  --no-frontend
+```
+
+`@engine`, `@assets`, `@provider-ssh`, and `@openchamber` placeholders resolve
+to the source engine/assets/provider when run from source, and to the release
+bundle when run from a release. Configuration files remain portable between
+the two.
+
+## Cutover and rollback
+
+`tools/cutover.py` performs the local source-to-release cutover with a dry-run
+by default. The cutover restarts the local gateway, so it can disconnect the
+OpenCode session that starts it. Run the detached form from a real terminal:
+
+```sh
+setsid -f python3 tools/cutover.py --execute >/dev/null 2>&1
+```
+
+It writes a log and result under the release root. The production source
+configuration remains at `~/.config/deltarelay/supervisor.json` and the source
+launcher at `./deltarelay`; those are the rollback path.
+
+The installed `~/.local/bin/deltarelay` wrapper clears inherited PyInstaller
+`_MEI`/`LD_LIBRARY_PATH` variables before executing the bundle. This matters
+when a shell was started by the release supervisor: a stale `_MEI` path makes
+a new one-file execution fail before Python starts.
