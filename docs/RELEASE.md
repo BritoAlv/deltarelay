@@ -104,6 +104,23 @@ to the source engine/assets/provider when run from source, and to the release
 bundle when run from a release. Configuration files remain portable between
 the two.
 
+## Devlaunch XDG store
+
+`devlaunch` writes manifests and desktop entries under `XDG_DATA_HOME/devlaunch`.
+An OpenCode tool session can set `XDG_DATA_HOME` to
+`.runtime/codespace-test/profile/data`, while the desktop session reads
+`~/.local/share/devlaunch`. Updating an entry from the tool session can
+therefore update the wrong store.
+
+Apply desktop entries with the XDG variables cleared:
+
+```sh
+env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
+  devlaunch apply --file <manifest>
+```
+
+Apply to both stores when a tool-session entry is also wanted.
+
 ## Cutover and rollback
 
 `tools/cutover.py` performs the local source-to-release cutover with a dry-run
