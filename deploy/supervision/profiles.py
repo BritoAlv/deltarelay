@@ -296,6 +296,21 @@ def _stop_tunnel(config, report):
         report('Stopped local remote connection')
 
 
+def start_relay_components(config, report=print, timeout=30):
+    """Start only the local relay components; leave OpenCode/frontends alone."""
+    socket_path = Path(config['profile']) / 'control/supervisor.sock'
+    components = config.get('components', {})
+    for name in ('tunnel', 'gate', 'gateway'):
+        if name != 'tunnel' and name not in components:
+            continue
+        try:
+            _action(socket_path, name, 'start', confirmed=True, timeout=timeout)
+            report(f'Started local {name}')
+        except ProviderError as error:
+            if str(error) not in SKIP_STOP:
+                raise
+
+
 def stop_local(config, config_path, report=print):
     """Stop the supervisor and its local services, never the remote host or OpenCode."""
     socket_path = Path(config['profile']) / 'control/supervisor.sock'

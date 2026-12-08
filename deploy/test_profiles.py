@@ -149,6 +149,18 @@ class ProfileLayoutTest(unittest.TestCase):
             stop.assert_called_once_with(pid_file, command)
 
 
+class StartRelayTest(unittest.TestCase):
+    def test_start_relay_components_starts_only_local_relay_stack(self):
+        config = {'profile': '/tmp/profile', 'components': {
+            'dashboard': {}, 'gate': {}, 'gateway': {}, 'opencode': {},
+        }}
+        with patch.object(profiles, '_action') as action:
+            profiles.start_relay_components(config, report=lambda _: None)
+        self.assertEqual([call.args[1] for call in action.call_args_list],
+                         ['tunnel', 'gate', 'gateway'])
+        self.assertTrue(all(call.args[2] == 'start' for call in action.call_args_list))
+
+
 class StopLocalTest(unittest.TestCase):
     def test_stop_local_stops_managed_components_but_not_opencode(self):
         config = {

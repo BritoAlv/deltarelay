@@ -11,7 +11,8 @@ from remote_provider import ProviderError
 from supervision import runtime_paths
 from supervision.launcher import start
 from supervision.onboarding import create_config
-from supervision.profiles import active_profile, list_profiles, stop_local, switch_profile
+from supervision.profiles import (active_profile, list_profiles, start_relay_components,
+                                  stop_local, switch_profile)
 from supervision.shutdown import shutdown
 
 
@@ -85,6 +86,12 @@ def main(argv=None):
                             help='private supervisor configuration, TOML or JSON (defaults to XDG configuration)')
     local_stop.add_argument('--yes', action='store_true', help='stop without an interactive prompt')
     local_stop.add_argument('--color', choices=('auto', 'always', 'never'), default='auto')
+    local_start = commands.add_parser(
+        'start-local',
+        help='start/reuse supervisor and local relay services; leave OpenCode and frontends untouched')
+    local_start.add_argument('--config', type=Path,
+                             help='private supervisor configuration, TOML or JSON (defaults to XDG configuration)')
+    local_start.add_argument('--color', choices=('auto', 'always', 'never'), default='auto')
     use = commands.add_parser('use', help='select a private remote-host profile and restart local services',
                               description='Switch the active per-host profile without editing the supervisor configuration.')
     use.add_argument('profile', nargs='?', help='private remote computer profile name')
@@ -115,6 +122,23 @@ def main(argv=None):
     console.heading()
     if args.command == 'use':
         return use_profile(project, args, console, errors)
+    if args.command == 'start-local':
+        try:
+            config_file = args.config or default_config()
+            if not config_file.exists() and not config_file.is_symlink():
+                console.report('Preparing local configuration and first-run controls')
+                create_config(project, config_file.absolute())
+            config = start(project, config_file, no_dashboard=False, no_desktop=True,
+                           report=console.report)
+            start_relay_components(config, report=console.report)
+        except KeyboardInterrupt:
+            errors.write('Local start interrupted; already-started services are left running.', '33')
+            return 130
+        except Exception:
+            errors.write('Local start failed. Check private configuration and control/supervisor.log.', '1;31')
+            return 1
+        console.write('Ready — local relay services started; OpenCode/frontends left untouched.', '1;32')
+        return 0
     if args.command == 'stop-local':
         if not args.yes:
             if not sys.stdin.isatty():

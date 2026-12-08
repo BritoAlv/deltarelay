@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 import cli
 from remote_provider import ProviderError
@@ -108,6 +108,17 @@ class CLITest(unittest.TestCase):
         self.assertIn('  alpha', output)
         self.assertIn('* beta', output)
         switch.assert_not_called()
+
+    @patch.object(cli, 'start', return_value={'profile': '/tmp/profile'})
+    @patch.object(cli, 'start_relay_components')
+    @patch.object(cli, 'create_config')
+    def test_start_local_starts_relay_components_without_frontends(self, create, relay, start):
+        code, output, errors = self.invoke('start-local', '--config', '/private/host.json')
+        self.assertEqual(code, 0, errors)
+        self.assertTrue(start.call_args.kwargs['no_desktop'])
+        self.assertFalse(start.call_args.kwargs['no_dashboard'])
+        relay.assert_called_once_with({'profile': '/tmp/profile'}, report=ANY)
+        self.assertIn('OpenCode/frontends left untouched', output)
 
     @patch.object(cli, 'stop_local')
     def test_stop_local_stops_with_confirmation(self, stop):
