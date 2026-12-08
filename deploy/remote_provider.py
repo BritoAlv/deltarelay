@@ -84,8 +84,34 @@ def argv(value, absolute=False):
             (not absolute or Path(value[0]).is_absolute()))
 
 
+_PYINSTALLER_INHERITED = frozenset(('_MEIPASS', '_MEIPASS2', 'PYTHONHOME', 'PYTHONPATH'))
+
+
+def _inherited_environment():
+    """Copy the parent environment without one-file bundle runtime paths.
+
+    A supervisor or OpenCode process started from a PyInstaller bundle can
+    export its temporary extraction directory to children. If that directory
+    disappears, launching another bundle fails before Python starts. Keep the
+    user's real LD_LIBRARY_PATH entries, but never forward an extracted _MEI
+    path.
+    """
+    result = {}
+    for key, value in os.environ.items():
+        if key.startswith('_PYI_') or key in _PYINSTALLER_INHERITED:
+            continue
+        if key == 'LD_LIBRARY_PATH' and value:
+            parts = [part for part in value.split(os.pathsep) if '_MEI' not in part]
+            if not parts:
+                continue
+            value = os.pathsep.join(parts)
+        result[key] = value
+    return result
+
+
 def environment(overrides=None, *, pass_env=()):
-    result = {k: v for k, v in os.environ.items()
+    inherited = _inherited_environment()
+    result = {k: v for k, v in inherited.items()
               if k in pass_env or (not k.startswith('OPENCODE_') and
                                    not any(word in k.upper() for word in ('TOKEN', 'SECRET', 'PASSWORD', 'API_KEY')))}
     result.update(overrides or {})
@@ -96,9 +122,13 @@ def plugin_environment(spec):
     # Credentials for arbitrary cloud vendors are opt-in, not inherited by name.
     names = {'PATH', 'HOME', 'USER', 'LOGNAME', 'LANG', 'TZ', 'TMPDIR', 'SSH_AUTH_SOCK', 'SSH_AGENT_PID',
              'SSL_CERT_FILE', 'SSL_CERT_DIR', 'SYSTEMROOT'}
-    result = {key: value for key, value in environment().items() if key in names or key.startswith(('LC_', 'XDG_'))}
+    inherited = _inherited_environment()
+    result = {key: value for key, value in inherited.items() if key in names or key.startswith(('LC_', 'XDG_'))}
     result.update(spec.get('env', {}))
-    result.update({key: os.environ[key] for key in spec.get('pass_env', []) if key in os.environ})
+    for key in spec.get('pass_env', []):
+        if key.startswith('_PYI_') or key in _PYINSTALLER_INHERITED or key not in inherited:
+            continue
+        result[key] = inherited[key]
     return result
 
 

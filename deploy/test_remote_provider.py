@@ -399,5 +399,35 @@ class ProviderTest(unittest.TestCase):
             provider.call('relay.ensure', {'expected_state_id': 'a' * 64})
         self.assertFalse(marker.exists())
 
+class InheritedEnvironmentTest(unittest.TestCase):
+    def test_pyinstaller_temp_environment_is_not_forwarded(self):
+        with patch.dict(os.environ, {
+            '_PYI_APPLICATION_HOME_DIR': '/tmp/_MEIstale',
+            '_PYI_ARCHIVE_FILE': '/tmp/app',
+            '_MEIPASS': '/tmp/_MEIstale',
+            '_MEIPASS2': '/tmp/other',
+            'PYTHONHOME': '/python',
+            'PYTHONPATH': '/python/site',
+            'LD_LIBRARY_PATH': '/tmp/_MEIstale:/opt/lib',
+            'CUSTOM_KEEP': 'yes',
+        }, clear=True):
+            env = contract.environment(pass_env=('_PYI_APPLICATION_HOME_DIR', 'CUSTOM_KEEP'))
+        self.assertNotIn('_PYI_APPLICATION_HOME_DIR', env)
+        self.assertNotIn('_PYI_ARCHIVE_FILE', env)
+        self.assertNotIn('_MEIPASS', env)
+        self.assertNotIn('_MEIPASS2', env)
+        self.assertNotIn('PYTHONHOME', env)
+        self.assertNotIn('PYTHONPATH', env)
+        self.assertEqual(env['LD_LIBRARY_PATH'], '/opt/lib')
+        self.assertEqual(env['CUSTOM_KEEP'], 'yes')
+
+    def test_explicit_provider_environment_overrides_survive(self):
+        with patch.dict(os.environ, {'PATH': '/bin', '_PYI_ARCHIVE_FILE': '/tmp/app'}, clear=True):
+            env = contract.plugin_environment({'env': {'PYTHONPATH': '/explicit'},
+                                               'pass_env': ['_PYI_ARCHIVE_FILE']})
+        self.assertEqual(env['PYTHONPATH'], '/explicit')
+        self.assertNotIn('_PYI_ARCHIVE_FILE', env)
+
+
 if __name__ == '__main__':
     unittest.main()
