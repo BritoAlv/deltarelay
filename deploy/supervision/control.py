@@ -18,11 +18,11 @@ import urllib.parse
 
 from activity import operation_id
 
-from config_io import read_config
 from remote_provider import ProviderError as ControlError, strict_json
 
 from .config import FRONTENDS
 from .contracts import Observation
+from .runtime_paths import load_runtime_config
 from .state_history import parse_query
 from .supervisor import Supervisor
 from .system_api import SYSTEM_VERSION, SYSTEM_VERSION_HEADER
@@ -207,7 +207,7 @@ def main(argv=None):
                         help='skip the initial OpenCode and managed frontend launch')
     args = parser.parse_args(argv)
     os.umask(0o077)
-    supervisor = Supervisor(read_config(args.config), config_file=args.config)
+    supervisor = Supervisor(load_runtime_config(args.config), config_file=args.config)
     if 'setup' in supervisor.config and Path(supervisor.config['setup']['config_file']) != args.config.resolve():
         raise ControlError('invalid_configuration')
     lock = os.open(supervisor.directory / 'supervisor.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)

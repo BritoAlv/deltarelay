@@ -15,6 +15,7 @@ import time
 from config_io import read_config
 from remote_provider import ExecutableProvider, ProviderError, private_json
 
+from . import runtime_paths
 from .process import matches, process
 
 
@@ -160,7 +161,8 @@ def find_supervisor(config_path):
     target = str(Path(config_path).resolve())
     for entry in Path('/proc').glob('[0-9]*'):
         info = process(entry.name)
-        if info and target in info['args'] and any(arg.endswith('supervisor.py') for arg in info['args']):
+        if info and target in info['args'] and any(
+                arg.endswith('supervisor.py') or arg == '--internal-supervisor' for arg in info['args']):
             return info
     return None
 
@@ -345,16 +347,20 @@ def start_local(project, config_path, config, report=print, *, no_dashboard=Fals
 
 def switch_profile(project, name, config_path, *, restart=True, no_dashboard=False, report=print):
     """Select one profile, optionally restarting local services on it."""
-    info = resolve_profile(project, name)
     config_path = Path(config_path)
     try:
-        config = read_config(config_path)
+        config = runtime_paths.load_runtime_config(config_path)
         from .config import validate
         validate(config)
     except ProviderError:
         raise
     except (OSError, ValueError):
         raise ProviderError('configuration_error') from None
+    # A portable configuration can relocate the checkout/bundle. Keep the
+    # existing profile layout, but anchor it at the configured data root.
+    if 'project_root' in config or runtime_paths.frozen():
+        project = runtime_paths.data_project_root(config, config_path)
+    info = resolve_profile(project, name)
     current = current_link(project)
     if (Path(config.get('remote', {}).get('config_file', '')) != current / 'provider.json' or
             Path(config.get('relay_token_file', '')) != current / 'relay.token' or

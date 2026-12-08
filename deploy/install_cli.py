@@ -15,6 +15,7 @@ import sys
 import tempfile
 
 from remote_provider import ProviderError
+from supervision import runtime_paths
 
 
 MARKER = '# Managed by DeltaRelay install-cli; reinstall with: deltarelay install-cli'
@@ -96,7 +97,36 @@ def managed(path):
         return False
 
 
+def install_symlink(*, bin_dir=None, name='deltarelay', force=False):
+    """Install a bundle command as a symlink to the running executable."""
+    if not NAME.fullmatch(name):
+        raise ProviderError('cli_name_invalid')
+    executable = Path(sys.executable).resolve()
+    if not safe_path(executable):
+        raise ProviderError('cli_path_invalid')
+    directory = target_path(bin_dir, name).parent
+    if directory.exists() and not directory.is_dir():
+        raise ProviderError('cli_bin_dir_invalid')
+    directory.mkdir(mode=0o755, parents=True, exist_ok=True)
+    target = directory / name
+    if target.is_symlink():
+        if target.resolve() != executable and not force:
+            raise ProviderError('cli_target_exists')
+    elif target.exists():
+        if not target.is_file() or not managed(target) and not force:
+            raise ProviderError('cli_target_exists')
+    temporary = directory / f'.{name}.{os.getpid()}.{os.urandom(6).hex()}'
+    try:
+        os.symlink(str(executable), temporary)
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return target
+
+
 def install(project, *, bin_dir=None, name='deltarelay', python=None, force=False):
+    if runtime_paths.frozen():
+        return install_symlink(bin_dir=bin_dir, name=name, force=force)
     project = Path(project).resolve(strict=True)
     launcher = project / 'deltarelay'
     if not launcher.is_file() or not os.access(launcher, os.X_OK) or not safe_path(launcher):
@@ -133,7 +163,22 @@ def install(project, *, bin_dir=None, name='deltarelay', python=None, force=Fals
     return target
 
 
+def uninstall_symlink(*, bin_dir=None, name='deltarelay'):
+    """Remove only a bundle command that points at this executable."""
+    if not NAME.fullmatch(name):
+        raise ProviderError('cli_name_invalid')
+    target = target_path(bin_dir, name)
+    if not target.exists() and not target.is_symlink():
+        return None
+    if not target.is_symlink() or target.resolve() != Path(sys.executable).resolve():
+        raise ProviderError('cli_target_not_managed')
+    target.unlink()
+    return target
+
+
 def uninstall(*, bin_dir=None, name='deltarelay'):
+    if runtime_paths.frozen():
+        return uninstall_symlink(bin_dir=bin_dir, name=name)
     if not NAME.fullmatch(name):
         raise ProviderError('cli_name_invalid')
     target = target_path(bin_dir, name)
@@ -178,7 +223,10 @@ def run(project, args, console, errors):
         console.write(f'  export PATH="{target.parent}:$PATH"', '33')
     elif Path(found).resolve() != target.resolve():
         console.write(f'{target.name} currently resolves to {found}; put {target.parent} earlier in PATH.', '33')
-    console.write('Both forms use this checkout and the same private configuration:', '2')
-    console.write(f'  {target.name} start --no-dashboard')
-    console.write(f'  uv run {project / "deltarelay"} start --no-dashboard', '2')
+    if runtime_paths.frozen():
+        console.write('The installed command runs this DeltaRelay release bundle:', '2')
+    else:
+        console.write('Both forms use this checkout and the same private configuration:', '2')
+        console.write(f'  {target.name} start --no-dashboard')
+        console.write(f'  uv run {project / "deltarelay"} start --no-dashboard', '2')
     return 0

@@ -64,6 +64,11 @@ class SetupTest(unittest.TestCase):
         self.assertEqual(self.config['gate_url'], 'http://127.0.0.1:18789')
         self.assertIn('gate', self.config['components'])
         self.assertIn('--workspace-directory', self.config['components']['gate']['command'])
+        self.assertEqual(self.config['name'], 'default')
+        self.assertEqual(Path(self.config['project_root']), PROJECT)
+        self.assertEqual(self.config['components']['dashboard']['command'][0], '@engine')
+        assets = self.config['components']['dashboard']['command']
+        self.assertEqual(assets[assets.index('--assets') + 1], '@assets')
         self.assertFalse(Path(self.config['relay_state_file']).exists())
         self.assertFalse(Path(self.config['relay_token_file']).exists())
         token = Path(self.config['local_token_file']).read_bytes()
@@ -153,8 +158,22 @@ class SetupTest(unittest.TestCase):
         tunnel = SSHProvider(provider).call('connection')['tunnel']
         self.assertIn(f'127.0.0.1:8787:127.0.0.1:{ASSIGNED_PORT}', tunnel['command'])
         self.assertIn('--restart', provider['restart_command'])
-        self.assertIn('ssh.py', remote['command'][-1])
+        self.assertEqual(remote['command'], ['@provider-ssh'])
+        self.assertTrue(Path(remote['config_file']).is_file())
         self.assertNotIn(token, json.dumps(self.subject.setup_status()))
+
+    def test_setup_keeps_the_portable_file_and_resolves_the_running_provider(self):
+        self.subject = self.supervisor()
+        with patch.object(onboarding.shutil, 'which', return_value='/usr/bin/go'), \
+                patch.object(onboarding, 'run_command', side_effect=self.fake_runner([])), \
+                patch.object(self.subject, 'recover'):
+            self.subject.submit_setup(REQUEST)
+            self.assertTrue(self.subject.operation.acquire(timeout=10))
+            self.subject.operation.release()
+        self.assertEqual(read_config(self.path)['remote']['command'], ['@provider-ssh'])
+        self.assertTrue(self.subject.config['remote']['command'][-1].endswith('/ssh.py'))
+        # A portable file must still survive the supervisor's config reloads.
+        self.assertIn(self.subject.reload_managed(), (False, True))
 
     def test_setup_rejects_invalid_assigned_port_before_saving_connection(self):
         self.subject = self.supervisor()
@@ -176,7 +195,7 @@ class SetupTest(unittest.TestCase):
             remote = self.subject.setup.install(onboarding.validate_request({**REQUEST, 'ssh_port': 2222}))
         self.assertEqual([command[0] for command, _ in calls], ['/usr/bin/ssh', '/usr/bin/go', '/usr/bin/ssh'])
         self.assertNotIn('pass_env', remote)
-        self.assertTrue(remote['command'][-1].endswith('/ssh.py'))
+        self.assertEqual(remote['command'], ['@provider-ssh'])
         provider = private_json(Path(remote['config_file']))
         self.assertEqual(provider['host'], REQUEST['target'])
         self.assertEqual(provider['ssh_options'], ['-p', '2222'])

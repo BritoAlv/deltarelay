@@ -17,7 +17,11 @@ import tempfile
 from config_io import read_config, write_config
 from remote_provider import ProviderError, private_json, run_command
 from providers.ssh import SSHProvider
+from . import runtime_paths
 from .history import CAPTURES_NAME, STATS_NAME
+
+
+NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}')
 
 
 def private_directory(path):
@@ -62,13 +66,47 @@ def token_file(path):
         return value
 
 
+def config_name(path):
+    """A stable profile name from the config stem, defaulting safely."""
+    name = Path(path).stem
+    return name if name != 'supervisor' and NAME.fullmatch(name) else 'default'
+
+
+def upstreams_source(project):
+    """Find the bundled upstream catalog without contacting anything."""
+    candidates = [Path(project) / 'configs/upstreams.json']
+    if runtime_paths.frozen():
+        executable = Path(sys.executable).resolve()
+        candidates.extend((executable.parent / 'configs/upstreams.json',
+                           executable.parent / 'upstreams.json'))
+        embedded = getattr(sys, '_MEIPASS', None)
+        if embedded:
+            candidates.append(Path(embedded) / 'configs/upstreams.json')
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    raise ProviderError('upstreams_missing')
+
+
 def create_config(project, path):
     """Create only local onboarding files; never contact or discover a remote."""
+    path = Path(path).absolute()
     if path.exists() or path.is_symlink():
         return
     private_directory(path.parent)
-    profile = Path(os.environ.get('XDG_STATE_HOME', str(Path.home() / '.local/state'))) / 'deltarelay'
-    profile = profile.absolute()
+    name = config_name(path)
+    if runtime_paths.frozen():
+        root = runtime_paths.release_root()
+        if root is None:
+            raise ProviderError('release_root_unavailable')
+        profile = root / 'state' / name
+        config_project = root
+        opencode_directory = Path.cwd().absolute()
+    else:
+        profile = Path(os.environ.get('XDG_STATE_HOME', str(Path.home() / '.local/state'))) / 'deltarelay'
+        profile = profile.absolute()
+        config_project = runtime_paths.code_root()
+        opencode_directory = config_project
     private_directory(profile)
     if (profile / 'relay-state.json').exists() or (profile / 'relay-state.json').is_symlink():
         raise ProviderError('identity_already_configured')
@@ -76,37 +114,37 @@ def create_config(project, path):
     token_file(local)
     upstreams = path.parent / 'upstreams.json'
     if not upstreams.exists() and not upstreams.is_symlink():
-        create_file(upstreams, (project / 'configs/upstreams.json').read_bytes())
+        create_file(upstreams, upstreams_source(project).read_bytes())
     private_json(upstreams)
-    binary = str(project / 'bin/deltarelay')
     service_file = (Path(os.environ.get('XDG_STATE_HOME', str(Path.home() / '.local/state'))) /
                     'opencode/service.json').absolute()
     config = {
-        'version': 1, 'profile': str(profile),
+        'version': 1, 'name': name, 'project_root': str(config_project), 'profile': str(profile),
         'relay_url': 'http://127.0.0.1:8787', 'gateway_url': 'http://127.0.0.1:8788',
         'gate_url': 'http://127.0.0.1:18789',
         'relay_token_file': str(path.parent / 'relay.token'), 'local_token_file': str(local),
         'relay_state_file': str(profile / 'relay-state.json'),
-        'opencode_service_file': str(service_file), 'opencode_directory': str(project),
+        'opencode_service_file': str(service_file), 'opencode_directory': str(opencode_directory),
         'usage_sample_interval': 3600,
-        'setup': {'project': str(project), 'config_file': str(path)},
+        'setup': {'project': str(config_project), 'config_file': str(path)},
         'components': {
             'dashboard': {
-                'command': [binary, 'dashboard', '--gateway', 'http://127.0.0.1:8788',
-                            '--local-token-file', str(local), '--assets', str(project / 'web/dist'),
+                'command': ['@engine', 'dashboard', '--gateway', 'http://127.0.0.1:8788',
+                            '--local-token-file', str(local), '--assets', '@assets',
                             '--control-socket', str(profile / 'control/supervisor.sock')],
                 'pid_file': str(profile / 'dashboard.pid'), 'port': 8790,
             },
             'gate': {
-                'command': [binary, 'gate', '--listen', '127.0.0.1:18789',
+                'command': ['@engine', 'gate', '--listen', '127.0.0.1:18789',
                             '--service-file', str(service_file), '--gateway', 'http://127.0.0.1:8788',
-                            '--local-token-file', str(local), '--workspace-directory', str(project),
+                            '--local-token-file', str(local), '--workspace-directory', str(opencode_directory),
                             '--health-cache', '2s'],
                 'pid_file': str(profile / 'gate.pid'), 'port': 18789,
             },
             'gateway': {
-                'command': [binary, 'gateway', '--server', 'http://127.0.0.1:8787',
+                'command': ['@engine', 'gateway', '--server', 'http://127.0.0.1:8787',
                             '--token-file', str(path.parent / 'relay.token'), '--local-token-file', str(local),
+                            '--opencode-service-file', str(service_file),
                             '--upstreams', str(upstreams), '--state-dir', str(profile),
                             '--stats-file', str(profile / STATS_NAME),
                             '--capture-dir', str(profile / CAPTURES_NAME),
@@ -145,6 +183,15 @@ class RemoteSetup:
         self.config, self.directory, self.journal, self.cancel = config, directory, journal, cancel
         self.pending = directory / 'setup-pending.json'
         self.last_error = ''
+        # Keep the exact portable document that was loaded. The in-memory
+        # config may already have placeholders and relative paths resolved.
+        self.original = None
+        setup = config.get('setup')
+        if isinstance(setup, dict):
+            try:
+                self.original = read_config(Path(setup['config_file']))
+            except (KeyError, OSError, ValueError, TypeError, ProviderError):
+                self.original = None
 
     def status(self, busy=False):
         enabled = 'setup' in self.config and 'remote' not in self.config
@@ -255,12 +302,15 @@ class RemoteSetup:
                 raise ProviderError('identity_mismatch')
         else:
             create_file(pin, json.dumps(expected).encode())
-        updated = copy.deepcopy(self.config)
-        updated['remote'] = {'command': [sys.executable, '-B', str(project / 'deploy/providers/ssh.py')],
-                             'config_file': str(provider_file)}
+        portable = {'command': ['@provider-ssh'], 'config_file': str(provider_file)}
         config_file = Path(self.config['setup']['config_file'])
-        if read_config(config_file) not in (self.config, updated):
+        raw = read_config(config_file)
+        if self.original is not None and raw != self.original and raw.get('remote') != portable:
             raise ProviderError('setup_configuration_changed')
+        # Update the portable raw document so placeholders and relative paths
+        # survive; never persist the resolved runtime copy.
+        updated = copy.deepcopy(raw)
+        updated['remote'] = portable
         write_config(config_file, updated)
         self.journal.write('event', 'Remote installation verified; credentials, identity pin, and provider configuration saved', component='setup')
-        return updated['remote']
+        return portable

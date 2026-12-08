@@ -3,6 +3,7 @@
 import copy
 import ipaddress
 from pathlib import Path
+import re
 import urllib.parse
 
 from remote_provider import ProviderError as ControlError, origin, validate_spec
@@ -48,7 +49,7 @@ def local_cli(config):
         command = spec.get('command') if isinstance(spec, dict) else None
         if isinstance(command, list) and command and isinstance(command[0], str):
             path = Path(command[0])
-            if path.is_absolute() and path.name == 'deltarelay':
+            if path.is_absolute() and path.name in ('deltarelay', 'deltarelay-engine'):
                 return command[0]
     return None
 
@@ -119,6 +120,12 @@ def internet_check_origin(value):
 def validate(config):
     if not isinstance(config, dict) or config.get('version') != 1 or not isinstance(config.get('components'), dict):
         raise ControlError('invalid_configuration')
+    if 'name' in config and (not isinstance(config['name'], str) or
+                             re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}', config['name']) is None):
+        raise ControlError('invalid_configuration')
+    if 'project_root' in config and (not isinstance(config['project_root'], str) or
+                                     not Path(config['project_root']).is_absolute()):
+        raise ControlError('absolute_private_paths_required')
     for key in ('profile', 'relay_token_file', 'relay_state_file', 'local_token_file'):
         if not isinstance(config.get(key), str) or not Path(config[key]).is_absolute():
             raise ControlError('absolute_private_paths_required')
@@ -147,8 +154,15 @@ def validate(config):
             raise ControlError('invalid_component')
         for key in ('command', 'start_command', 'restart_command', 'stop_command', 'status_command', 'match'):
             if key in spec and (not isinstance(spec[key], list) or not spec[key] or
-                                any(not isinstance(arg, str) or not arg or '\0' in arg for arg in spec[key])):
+                                not isinstance(spec[key][0], str) or not spec[key][0]):
                 raise ControlError('invalid_command')
+            if key in spec:
+                for index, arg in enumerate(spec[key][1:], 1):
+                    # Frozen bundles resolve @assets to an explicit empty
+                    # argument, which the engine treats as embedded-only assets.
+                    if (not isinstance(arg, str) or '\0' in arg or
+                            arg == '' and (key == 'match' or spec[key][index - 1] != '--assets')):
+                        raise ControlError('invalid_command')
         if 'command' in spec and not Path(spec.get('pid_file', '')).is_absolute():
             raise ControlError('absolute_pid_file_required')
         if 'port' in spec and (type(spec['port']) is not int or not 0 < spec['port'] < 65536):

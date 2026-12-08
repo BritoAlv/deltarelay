@@ -25,6 +25,7 @@ from remote_provider import (PERMANENT, RETRYABLE, ExecutableProvider, ProviderE
                              private_json, run_command)
 from activity import ActivityJournal, operation_id
 
+from . import runtime_paths
 from .components import registry
 from .config import (COMPONENTS, DEFAULT_USAGE_SAMPLE_INTERVAL, INTERNET_CHECK_INTERVAL,
                      default_gate_decision, enable_default_gate, validate)
@@ -378,8 +379,10 @@ class Supervisor:
                 self.journal.write('event', f'Confirmed first-time remote setup: {request}')
                 try:
                     remote = self.setup.install(request)
-                    self.config['remote'] = remote
-                    self.provider = ExecutableProvider(remote, self.config['relay_url'], self.cancel,
+                    runtime_remote = {'command': runtime_paths.expand_command(remote['command']),
+                                      'config_file': remote['config_file']}
+                    self.config['remote'] = runtime_remote
+                    self.provider = ExecutableProvider(runtime_remote, self.config['relay_url'], self.cancel,
                                                        trace=self.journal.sink('provider'))
                     self.recover()
                 except ControlError as error:
@@ -794,7 +797,7 @@ class Supervisor:
         path = getattr(self, 'config_file', None)
         if not path or not path.exists():
             return False
-        changed = read_config(path)
+        changed = runtime_paths.resolve_config(read_config(path), path)
         validate(changed)
         if (changed.get('profile') != self.config.get('profile') or
                 changed.get('remote') != self.config.get('remote')):

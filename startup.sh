@@ -17,7 +17,8 @@ Usage: ./startup.sh [--no-frontend|--no-desktop] [--no-dashboard] [--config /pri
 
 Start/reuse the persistent local supervisor and dashboard before network recovery.
 --config selects a private remote-host deployment and its provider plugin (TOML or JSON).
-By default use $XDG_CONFIG_HOME/deltarelay/supervisor.toml (or ~/.config/...);
+By default prefer $XDG_CONFIG_HOME/deltarelay/supervisor.toml (or ~/.config/...),
+falling back to a legacy supervisor.json when only that file exists;
 if missing, open first-run remote setup in the dashboard's System controls.
 Remote installation requires selecting a host and explicitly confirming setup.
 Builds use Go and the offline pnpm cache; nothing is downloaded.
@@ -35,6 +36,11 @@ EOF
   esac
 done
 if ((!config)); then
-  args+=(--config "${XDG_CONFIG_HOME:-$HOME/.config}/deltarelay/supervisor.toml" --setup)
+  config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/deltarelay"
+  default_config="$config_dir/supervisor.toml"
+  if [[ ! -e "$default_config" && -e "$config_dir/supervisor.json" ]]; then
+    default_config="$config_dir/supervisor.json"
+  fi
+  args+=(--config "$default_config" --setup)
 fi
 exec python3 -B "$ROOT/deploy/start_supervisor.py" --project "$ROOT" "${args[@]}"

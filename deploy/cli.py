@@ -8,6 +8,7 @@ import sys
 import install_cli
 import system_cli
 from remote_provider import ProviderError
+from supervision import runtime_paths
 from supervision.launcher import start
 from supervision.onboarding import create_config
 from supervision.profiles import active_profile, list_profiles, switch_profile
@@ -38,7 +39,14 @@ class Console:
 
 
 def default_config():
-    return Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'deltarelay/supervisor.toml'
+    if runtime_paths.frozen():
+        return runtime_paths.release_root() / 'config/deltarelay/supervisor.toml'
+    directory = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'deltarelay'
+    preferred = directory / 'supervisor.toml'
+    legacy = directory / 'supervisor.json'
+    if not preferred.exists() and legacy.exists():
+        return legacy
+    return preferred
 
 
 def bounded_timeout(value):
@@ -91,7 +99,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     console = Console(sys.stdout, args.color)
     errors = Console(sys.stderr, args.color)
-    project = Path(__file__).resolve().parents[1]
+    project = runtime_paths.code_root()
     os.umask(0o077)
     if args.command == 'install-cli':
         return install_cli.run(project, args, console, errors)

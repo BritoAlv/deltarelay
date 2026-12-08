@@ -48,6 +48,21 @@ class StartupScriptTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('/private configuration/vps.json', json.loads(self.events.read_text()))
 
+    def test_default_uses_a_legacy_json_configuration_only_when_toml_is_absent(self):
+        self.config.unlink()
+        legacy = self.config.with_suffix('.json')
+        legacy.write_text('{}')
+        result = self.startup('--no-desktop')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = json.loads(self.events.read_text())
+        self.assertIn(str(legacy), args)
+        self.assertIn('--setup', args)
+        self.config.write_text('version = 1\n')
+        self.events.unlink()
+        result = self.startup('--no-desktop')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(str(self.config), json.loads(self.events.read_text()))
+
     def test_no_frontend_alias_is_forwarded(self):
         result = self.startup('--no-frontend')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -89,7 +104,8 @@ class LauncherTest(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
-        self.config = {'version': 1, 'profile': str(self.root), 'relay_url': 'http://127.0.0.1:8787',
+        self.config = {'version': 1, 'profile': str(self.root), 'project_root': str(self.root),
+                       'relay_url': 'http://127.0.0.1:8787',
                        'gateway_url': 'http://127.0.0.1:8788', 'components': {},
                        **{key: str(self.root / key) for key in ('relay_token_file', 'local_token_file', 'relay_state_file')}}
         configure_provider(self.config)

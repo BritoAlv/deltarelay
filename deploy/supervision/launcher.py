@@ -6,11 +6,11 @@ import subprocess
 import sys
 import time
 
-from config_io import read_config
 from remote_provider import ProviderError as ControlError, environment
 from .build import prepare_build
 from .history import configure as configure_history
 
+from . import runtime_paths
 from .config import validate
 from .control import control_request, controller_status
 from .system_api import SYSTEM_VERSION
@@ -19,8 +19,9 @@ from .system_api import SYSTEM_VERSION
 def start(project, config_file, no_dashboard=False, no_desktop=False, report=None):
     emit = report or print
     config_file = config_file.resolve(strict=True)
-    config = read_config(config_file)
+    config = runtime_paths.load_runtime_config(config_file)
     validate(config)
+    project = runtime_paths.data_project_root(config, config_file)
     profile = Path(config['profile'])
     directory = profile / 'control'
     directory.mkdir(mode=0o700, exist_ok=True)
@@ -28,7 +29,8 @@ def start(project, config_file, no_dashboard=False, no_desktop=False, report=Non
     if status:
         emit('Supervisor already running. Reusing its settings and live services.')
         if not no_dashboard:
-            if status.get('dashboard_enabled') is False and 'dashboard' in config['components']:
+            if (not runtime_paths.frozen() and status.get('dashboard_enabled') is False
+                    and 'dashboard' in config['components']):
                 prepare_build(project, report=report)
             # Make a repeated startup useful after an earlier --no-dashboard or a
             # stopped dashboard, without stopping anything that is already live.
@@ -42,14 +44,20 @@ def start(project, config_file, no_dashboard=False, no_desktop=False, report=Non
         # shared host-labelled file cannot race a live writer.
         config = configure_history(project, config_file, config, report=emit)
         # No network recovery precedes these offline builds or dashboard startup.
-        if no_dashboard:
-            prepare_build(project, report=report, dashboard=False)
-        elif report is None:
-            prepare_build(project)
-        else:
-            prepare_build(project, report=report)
+        # A frozen bundle ships its engine and assets; never rebuild from source.
+        if not runtime_paths.frozen():
+            if no_dashboard:
+                prepare_build(project, report=report, dashboard=False)
+            elif report is None:
+                prepare_build(project)
+            else:
+                prepare_build(project, report=report)
         emit('Starting persistent local supervisor')
-        command = [sys.executable, '-B', str(project / 'deploy/supervisor.py'), '--config', str(config_file)]
+        if runtime_paths.frozen():
+            command = [sys.executable, '--internal-supervisor', '--config', str(config_file)]
+        else:
+            command = [sys.executable, '-B', str(project / 'deploy/supervisor.py'),
+                       '--config', str(config_file)]
         if no_dashboard:
             command.append('--no-dashboard')
         if no_desktop:

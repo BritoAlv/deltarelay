@@ -8,6 +8,7 @@ import time
 
 from remote_provider import ProviderError, run_command, strict_json
 
+from . import runtime_paths
 from .config import local_cli
 from .state import stamp
 from .system_api import SYSTEM_VERSION, connection_state
@@ -22,7 +23,8 @@ class SystemHealth:
             raise ValueError('invalid account scope')
         if usage_history is not None and scope is None:
             raise ValueError('usage history requires a persisted account scope')
-        binary = local_cli(config) or str(Path(__file__).resolve().parents[2] / 'bin/deltarelay')
+        binary = local_cli(config) or str(runtime_paths.engine_path() if runtime_paths.frozen()
+                                          else Path(__file__).resolve().parents[2] / 'bin/deltarelay')
         prefix = [binary, 'system-health', '--source']
         self.commands = {
             'gateway': [*prefix, 'gateway', '--gateway', config['gateway_url'], '--local-token-file', config['local_token_file']],

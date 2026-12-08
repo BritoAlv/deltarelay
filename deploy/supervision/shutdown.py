@@ -9,12 +9,13 @@ from remote_provider import ProviderError
 
 from .config import validate
 from .control import control_request
+from .runtime_paths import resolve_config
 from .system_api import SYSTEM_VERSION
 
 
 def shutdown(config_file, *, remote_only=False, timeout=420, report=print):
     try:
-        config = read_config(Path(config_file))
+        config = resolve_config(read_config(Path(config_file)), Path(config_file))
         validate(config)
     except (OSError, ValueError, ProviderError) as error:
         # No supervisor request was sent if private configuration is unusable.

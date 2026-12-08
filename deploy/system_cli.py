@@ -9,10 +9,10 @@ import sys
 import time
 import unicodedata
 
-from config_io import read_config
 from remote_provider import ProviderError, private_json
 from supervision.config import validate
 from supervision.control import control_request
+from supervision.runtime_paths import load_runtime_config
 from supervision.system_api import SYSTEM_VERSION
 
 
@@ -80,7 +80,7 @@ def add_commands(commands, bounded_timeout):
 class SystemClient:
     def __init__(self, path):
         try:
-            config = read_config(path)
+            config = load_runtime_config(path)
             validate(config)
         except (OSError, ValueError, ProviderError) as error:
             raise ProviderError('configuration_error') from error
