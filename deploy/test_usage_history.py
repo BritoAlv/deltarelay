@@ -3,6 +3,7 @@ from pathlib import Path
 import re
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -13,6 +14,7 @@ from supervision.usage_history import (
     MAX_ACCOUNTS, SAMPLE_SECONDS, UsageHistory, account_entries, clean_label,
     epoch_millis, load_scope, new_scope, valid_scope,
 )
+from supervision.usage_sampler import UsageSampler, sampler_delay
 import supervision.supervisor as control
 from test_contracts import usage_history_valid
 
@@ -68,8 +70,9 @@ class UsageHistoryTest(unittest.TestCase):
         self.now = BASE
         self.history = None
 
-    def subject(self, name='usage-history.jsonl'):
-        self.history = UsageHistory(self.root / name, clock=lambda: self.now)
+    def subject(self, name='usage-history.jsonl', *, sample_interval_seconds=0):
+        self.history = UsageHistory(self.root / name, clock=lambda: self.now,
+                                    sample_interval_seconds=sample_interval_seconds)
         self.addCleanup(self.history.close)
         return self.history
 
@@ -77,6 +80,19 @@ class UsageHistoryTest(unittest.TestCase):
         restarted = UsageHistory(self.root / name, clock=lambda: self.now)
         self.addCleanup(restarted.close)
         return restarted
+
+    def health_subject(self, history):
+        config = {
+            'profile': str(self.root),
+            'gateway_url': 'http://127.0.0.1:8788',
+            'local_token_file': str(self.root / 'local-token'),
+            'components': {'dashboard': {'command': [
+                '/opt/deltarelay/bin/deltarelay', '--opencode-service-file',
+                str(self.root / 'opencode-service.json')]}},
+        }
+        health = SystemHealth(config, threading.Event(), usage_history=history, scope='a' * 32)
+        self.addCleanup(health.close)
+        return health
 
     def test_observation_file_is_private_and_survives_restart(self):
         history = self.subject()
@@ -464,7 +480,7 @@ class UsageHistoryTest(unittest.TestCase):
                               'testdata/contracts/usage-history-v1.json').read_text())
         self.assertTrue(usage_history_valid(fixture))
         keys = lambda value: set(value)
-        history = self.subject()
+        history = self.subject(sample_interval_seconds=fixture['sample_interval_seconds'])
         for offset in range(0, 3600, 120):
             self.now = BASE + offset
             history.observe(observation(
@@ -483,6 +499,16 @@ class UsageHistoryTest(unittest.TestCase):
                          keys(fixture['accounts'][0]['buckets'][0]['rolling']))
         self.assertEqual(keys(result['accounts'][0]['totals']), keys(fixture['accounts'][0]['totals']))
         self.assertEqual(result['sample_seconds'], fixture['sample_seconds'])
+
+    def test_sample_interval_is_exposed_and_validated(self):
+        history = self.subject(sample_interval_seconds=3600)
+        result = history.query(BASE, BASE + 60, 60)
+        self.assertEqual(result['sample_interval_seconds'], 3600)
+        self.assertTrue(usage_history_valid(result))
+        for interval in (-1, 86401, 1.5, True):
+            with self.subTest(interval=interval):
+                with self.assertRaises(ValueError):
+                    UsageHistory(self.root / 'invalid-interval.jsonl', sample_interval_seconds=interval)
 
     def test_recorder_is_attached_to_the_existing_usage_refresh(self):
         service = str(self.root / 'opencode-service.json')
@@ -509,6 +535,104 @@ class UsageHistoryTest(unittest.TestCase):
         self.assertEqual(len(history.samples), 1)
         self.assertEqual(history.samples[0][1][0][0], identifier(1))
         self.assertNotIn('cache_keys', json.dumps(history.samples))
+
+    def test_background_sample_uses_the_keys_only_command_and_records_history(self):
+        history = self.subject()
+        health = self.health_subject(history)
+        self.assertIn('--keys-only', health.background_command)
+        self.assertNotIn('--keys-only', health.commands['usage'])
+        value = observation(account())
+        with patch('supervision.health.run_command',
+                   return_value=json.dumps(value).encode()) as run:
+            finished = health.sample_usage()
+            self.assertTrue(finished.wait(2))
+        command = run.call_args.args[0]
+        self.assertEqual(command, health.background_command)
+        self.assertTrue(health.usage_sample_ok())
+        self.assertEqual(health.cache['usage']['state'], 'ready')
+        self.assertEqual(len(history.samples), 1)
+        self.assertEqual(history.samples[0][1][0][0], identifier(1))
+
+    def test_background_sample_joins_an_in_flight_usage_refresh(self):
+        history = self.subject()
+        health = self.health_subject(history)
+        finished = health.pending['usage'] = threading.Event()
+        self.addCleanup(finished.set)
+        self.assertIs(health.sample_usage(), finished)
+        self.assertEqual(history.samples, [])
+
+    def test_background_no_go_keys_is_benign_and_keeps_the_health_cache(self):
+        history = self.subject()
+        health = self.health_subject(history)
+        health.cache['usage'].update(state='ready', value=observation(account()))
+        with patch('supervision.health.run_command',
+                   return_value=json.dumps({'error': 'go_keys_not_configured'}).encode()):
+            finished = health.sample_usage()
+            self.assertTrue(finished.wait(2))
+        self.assertTrue(health.usage_sample_ok())
+        self.assertEqual(health.cache['usage']['state'], 'ready')
+        self.assertEqual(health.cache['usage']['value'], observation(account()))
+        self.assertEqual(health.next_check['usage'], 0)
+        self.assertEqual(history.samples, [])
+
+    def test_background_refresh_failure_marks_the_cache_stale_without_a_sample(self):
+        history = self.subject()
+        health = self.health_subject(history)
+        health.cache['usage'].update(state='ready', value=observation(account()))
+        with patch('supervision.health.run_command',
+                   return_value=json.dumps({'error': 'usage_unavailable'}).encode()):
+            finished = health.sample_usage()
+            self.assertTrue(finished.wait(2))
+        self.assertFalse(health.usage_sample_ok())
+        self.assertEqual(health.cache['usage']['state'], 'stale')
+        self.assertEqual(health.cache['usage']['error'], 'usage_unavailable')
+        self.assertEqual(history.samples, [])
+
+    def test_sampler_delay_uses_bounded_exponential_backoff(self):
+        self.assertEqual(sampler_delay(3600, 0), 3600)
+        self.assertEqual(sampler_delay(3600, 1), 60)
+        self.assertEqual(sampler_delay(3600, 2), 120)
+        self.assertEqual(sampler_delay(3600, 7), 3600)
+        self.assertEqual(sampler_delay(120, 1), 60)
+        self.assertEqual(sampler_delay(120, 2), 120)
+
+    def test_sampler_runs_on_the_interval_after_success(self):
+        class StubHealth:
+            def __init__(self):
+                self.ok = [False, True]
+                self.calls = 0
+
+            def sample_usage(self):
+                self.calls += 1
+                return None
+
+            def usage_sample_ok(self):
+                return self.ok.pop(0)
+
+        delays = []
+
+        def wait(seconds):
+            delays.append(seconds)
+            return len(delays) == 2
+
+        health = StubHealth()
+        sampler = UsageSampler(health, 3600, wait=wait)
+        sampler.run()
+        self.assertEqual(health.calls, 2)
+        self.assertEqual(delays, [60, 3600])
+
+    def test_sampler_close_wakes_the_interval_wait(self):
+        class StubHealth:
+            def sample_usage(self):
+                return None
+
+            def usage_sample_ok(self):
+                return True
+
+        sampler = UsageSampler(StubHealth(), 3600)
+        sampler.start()
+        sampler.close()
+        self.assertFalse(sampler.thread)
 
     def test_active_account_identity_is_a_read_only_projection_of_the_cache(self):
         config = {
@@ -691,6 +815,39 @@ class SupervisorScopeTest(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.control = self.root / 'control'
         self.control.mkdir(mode=0o700)
+
+    def test_supervisor_wires_the_usage_interval_into_history_and_sampler(self):
+        config = supervisor_config(self.root)
+        config['usage_sample_interval'] = 120
+        subject = control.Supervisor(config)
+        self.addCleanup(subject.close)
+        self.assertEqual(subject.usage_history.sample_interval_seconds, 120)
+        with patch.object(subject.system_health, 'start_sampling') as start:
+            subject.start_usage_sampling()
+        start.assert_called_once_with(120)
+
+    def test_supervisor_disables_background_sampling_at_zero(self):
+        config = supervisor_config(self.root)
+        config['usage_sample_interval'] = 0
+        subject = control.Supervisor(config)
+        self.addCleanup(subject.close)
+        with patch.object(subject.system_health, 'start_sampling') as start:
+            subject.start_usage_sampling()
+        start.assert_not_called()
+
+    def test_supervisor_background_sampler_records_without_a_health_read(self):
+        config = supervisor_config(self.root)
+        config['usage_sample_interval'] = 60
+        subject = control.Supervisor(config)
+        self.addCleanup(subject.close)
+        with patch('supervision.health.run_command',
+                   return_value=json.dumps(observation(account())).encode()):
+            subject.start_usage_sampling()
+            deadline = time.monotonic() + 2
+            while not subject.usage_history.samples and time.monotonic() < deadline:
+                time.sleep(0.01)
+        self.assertEqual(len(subject.usage_history.samples), 1)
+        self.assertEqual(subject.usage_history.samples[0][1][0][0], identifier(1))
 
     def test_supervisor_refuses_to_rekey_existing_history_without_scope(self):
         write_lines(self.control / 'usage-history.jsonl',

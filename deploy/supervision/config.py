@@ -17,6 +17,8 @@ FRONTENDS = ('openchamber', 'desktop')
 DEFAULT_INTERNET_CHECK_URL = 'https://example.com/'
 DEFAULT_GATE_URL = 'http://127.0.0.1:18789'
 INTERNET_CHECK_INTERVAL = 15
+DEFAULT_USAGE_SAMPLE_INTERVAL = 3600
+MAX_USAGE_SAMPLE_INTERVAL = 86400
 
 
 def loopback_origin(value, https=False):
@@ -136,6 +138,10 @@ def validate(config):
     if not isinstance(config.get('internet_check_url', DEFAULT_INTERNET_CHECK_URL), str) or \
             not internet_check_origin(config.get('internet_check_url', DEFAULT_INTERNET_CHECK_URL)):
         raise ControlError('unsafe_internet_check')
+    if 'usage_sample_interval' in config:
+        interval = config['usage_sample_interval']
+        if type(interval) is not int or not (interval == 0 or 60 <= interval <= MAX_USAGE_SAMPLE_INTERVAL):
+            raise ControlError('invalid_configuration')
     for name, spec in config['components'].items():
         if name not in COMPONENTS or not isinstance(spec, dict) or 'adopt_match' in spec:
             raise ControlError('invalid_component')

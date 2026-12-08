@@ -25,7 +25,8 @@ from remote_provider import (PERMANENT, RETRYABLE, ExecutableProvider, ProviderE
 from activity import ActivityJournal, operation_id
 
 from .components import registry
-from .config import COMPONENTS, INTERNET_CHECK_INTERVAL, default_gate_decision, enable_default_gate, validate
+from .config import (COMPONENTS, DEFAULT_USAGE_SAMPLE_INTERVAL, INTERNET_CHECK_INTERVAL,
+                     default_gate_decision, enable_default_gate, validate)
 from .process import GRAPHICAL_COMPONENTS, ProcessManager, graphical_session_available, process
 from .probes import RelayProbe
 from .recovery import RecoveryPolicy
@@ -104,7 +105,9 @@ class Supervisor:
                          if 'remote' in self.config else None)
         metadata = self.provider.metadata if self.provider else {'id': 'unconfigured', 'label': 'Remote host not set up', 'capabilities': []}
         self.state = SupervisorState(self.config, settings, metadata, journal=self.journal)
-        self.usage_history = UsageHistory(self.directory / 'usage-history.jsonl', journal=self.journal)
+        self.usage_sample_interval = self.config.get('usage_sample_interval', DEFAULT_USAGE_SAMPLE_INTERVAL)
+        self.usage_history = UsageHistory(self.directory / 'usage-history.jsonl', journal=self.journal,
+                                          sample_interval_seconds=self.usage_sample_interval)
         create_scope = (not self.usage_history.unreadable and
                         not any(accounts for _, accounts in self.usage_history.samples))
         try:
@@ -257,8 +260,16 @@ class Supervisor:
     def _observe_history(self):
         self.history.observe(self.state.history_observation())
 
+    def start_usage_sampling(self):
+        """Start the background Go-key usage producer after local components exist."""
+        if self.usage_sample_interval > 0:
+            self.system_health.start_sampling(self.usage_sample_interval)
+            if self.system_health.sampler is not None:
+                self.journal.write('event', f'Usage sampler every {self.usage_sample_interval}s; OpenCode Go API keys only')
+
     def close(self):
         self.stop.set()
+        self.system_health.close()
         for thread in (self.observer_thread, self.network_thread):
             if thread and thread is not threading.current_thread():
                 thread.join(timeout=10)

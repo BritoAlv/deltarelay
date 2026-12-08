@@ -127,7 +127,7 @@ test("go allowance history panel renders the summary and default cumulative char
     await dashboard.refresh()
     await waitForText(status, /Recorded|No recent fetch/, "usage history did not load")
     assert.equal(usageCalls, 1)
-    assert.match(doc.querySelector("[data-go-allowance-subtitle]")?.textContent ?? "", /Last 30 days · recorded observations, not live/)
+    assert.match(doc.querySelector("[data-go-allowance-subtitle]")?.textContent ?? "", /Last 30 days · (health checks only|background every)/)
     assert.equal(doc.querySelector('[data-go-allowance-total="rolling"]')?.textContent, "105%")
     assert.equal(doc.querySelector('[data-go-allowance-unit="rolling"]')?.textContent, "1.05× allowance")
     assert.equal(doc.querySelector('[data-go-allowance-total="weekly"]')?.textContent, "3%")
@@ -144,7 +144,7 @@ test("go allowance history panel renders the summary and default cumulative char
     const chart = doc.querySelector<HTMLElement>("#go-allowance-chart")!
     assert.equal(chart.dataset.view, "cumulative")
     assert.equal(chart.querySelectorAll(".go-allowance-series").length, 3)
-    assert.match(doc.querySelector("#go-allowance-coverage")?.textContent ?? "", /Totals cover the whole selected range/)
+    assert.match(doc.querySelector("#go-allowance-coverage")?.textContent ?? "", /Recorded observations cover the whole selected range/)
     assert.match(doc.querySelector("[data-go-allowance-footer-state]")?.textContent ?? "", /Tracking since/)
     assert.match(doc.querySelector("[data-go-allowance-footer-state]")?.textContent ?? "", /Last recorded/)
     assert.match(chart.getAttribute("aria-label") ?? "", /Build key/)

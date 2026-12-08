@@ -182,7 +182,7 @@ func (h *Handler) standaloneHealth(ctx context.Context) SystemHealth {
 	return result
 }
 
-func CollectOpenCodeHealth(ctx context.Context, source, service, integration, scope string) (any, error) {
+func CollectOpenCodeHealth(ctx context.Context, source, service, integration, scope string, keysOnly bool) (any, error) {
 	if integration == "" {
 		integration = DefaultAuthIntegration
 	}
@@ -194,8 +194,11 @@ func CollectOpenCodeHealth(ctx context.Context, source, service, integration, sc
 	if source != "usage" {
 		return nil, errors.New("invalid_health_source")
 	}
-	allowance, accounts, err := h.readGoUsage(ctx)
+	allowance, accounts, err := h.readGoUsage(ctx, keysOnly)
 	if err != nil {
+		if errors.Is(err, errGoKeysNotConfigured) {
+			return nil, errGoKeysNotConfigured
+		}
 		return nil, errors.New("usage_unavailable")
 	}
 	if allowance != nil {

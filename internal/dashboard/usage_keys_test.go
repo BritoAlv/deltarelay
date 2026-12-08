@@ -77,6 +77,78 @@ func newGoKeyUsageHandler(t *testing.T, credentials, usage http.HandlerFunc) *Ha
 	return h
 }
 
+func TestGoKeysOnlyUsesOnlyGoKeysAndNeverTheConsoleFallback(t *testing.T) {
+	const credentials = `{"data":[
+	  {"id":"cred_go","integrationID":"opencode-go","label":"Go key","active":true,"value":{"type":"key","key":"private-go-key"}},
+	  {"id":"cred_console","integrationID":"opencode","label":"Console key","active":false,"value":{"type":"key","key":"private-console-key"}}
+	]}`
+	var goCalls, consoleCalls atomic.Int32
+	h := newGoKeyUsageHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, credentials)
+	}, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Header.Get("Authorization") {
+		case "Bearer private-go-key":
+			goCalls.Add(1)
+		case "Bearer private-console-key":
+			consoleCalls.Add(1)
+		default:
+			t.Error("unexpected credential sent to usage endpoint")
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, keyUsageResponse(12))
+	})
+	_, accounts, err := h.readGoUsage(context.Background(), true)
+	if err != nil || len(accounts) != 1 || accounts[0].Label != "Go key" || goCalls.Load() != 1 || consoleCalls.Load() != 0 {
+		t.Fatalf("keys-only read did not isolate Go keys: accounts=%+v err=%v go=%d console=%d", accounts, err, goCalls.Load(), consoleCalls.Load())
+	}
+
+	_, accounts, err = h.readGoUsage(context.Background(), false)
+	if err != nil || len(accounts) != 2 || goCalls.Load() != 2 || consoleCalls.Load() != 1 {
+		t.Fatalf("health read should keep every saved key: accounts=%+v err=%v go=%d console=%d", accounts, err, goCalls.Load(), consoleCalls.Load())
+	}
+}
+
+func TestGoKeysOnlyReportsNoGoKeysWithoutCallingConsole(t *testing.T) {
+	var consoleCalls atomic.Int32
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/credential":
+			_, _ = io.WriteString(w, `{"data":[]}`)
+		case "/api/experimental/usage/limits":
+			consoleCalls.Add(1)
+			_, _ = io.WriteString(w, usageResponse)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer service.Close()
+	h, err := New(Config{GatewayURL: "http://127.0.0.1:1", LocalToken: "local-token", OpenCodeServiceFile: serviceFile(t, service.URL, "private-usage-test")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+
+	usage, accounts, err := h.readGoUsage(context.Background(), true)
+	if !errors.Is(err, errGoKeysNotConfigured) || usage != nil || accounts != nil {
+		t.Fatalf("keys-only without Go keys should be a benign no-op: usage=%+v accounts=%+v err=%v", usage, accounts, err)
+	}
+	if consoleCalls.Load() != 0 {
+		t.Fatal("keys-only usage read reached the Console fallback")
+	}
+	if _, err := CollectOpenCodeHealth(context.Background(), "usage",
+		serviceFile(t, service.URL, "private-usage-test"), "", "scope", true); !errors.Is(err, errGoKeysNotConfigured) {
+		t.Fatalf("collector lost the keys-only no-op error: %v", err)
+	}
+
+	usage, accounts, err = h.readGoUsage(context.Background(), false)
+	if err != nil || usage == nil || accounts != nil || consoleCalls.Load() != 1 {
+		t.Fatalf("health read should retain the Console fallback: usage=%+v accounts=%+v err=%v calls=%d", usage, accounts, err, consoleCalls.Load())
+	}
+}
+
 func refreshKeyUsage(t *testing.T, h *Handler) []GoAccountUsage {
 	t.Helper()
 	expireUsage(h)

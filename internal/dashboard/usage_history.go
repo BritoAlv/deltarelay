@@ -17,6 +17,7 @@ const (
 	maxUsageHistoryBody     = 128 << 20
 	minUsageSampleSeconds   = 30
 	maxUsageSampleSeconds   = 300
+	maxUsageSampleInterval  = 86400
 	maxUsageLevelPercent    = 10000
 	maxUsageSafeInteger     = 1<<53 - 1
 	maxUsageSamples         = 1_000_000_000
@@ -81,17 +82,18 @@ type usageHistoryAccount struct {
 }
 
 type SystemUsageHistory struct {
-	Version       int                   `json:"version"`
-	State         string                `json:"state"`
-	TrackingSince string                `json:"tracking_since"`
-	GeneratedAt   string                `json:"generated_at"`
-	Start         string                `json:"start"`
-	End           string                `json:"end"`
-	BucketSeconds int64                 `json:"bucket_seconds"`
-	SampleSeconds int64                 `json:"sample_seconds"`
-	Accounts      []usageHistoryAccount `json:"accounts"`
-	Persistent    bool                  `json:"persistent"`
-	StorageError  bool                  `json:"storage_error"`
+	Version               int                   `json:"version"`
+	State                 string                `json:"state"`
+	TrackingSince         string                `json:"tracking_since"`
+	GeneratedAt           string                `json:"generated_at"`
+	Start                 string                `json:"start"`
+	End                   string                `json:"end"`
+	BucketSeconds         int64                 `json:"bucket_seconds"`
+	SampleSeconds         int64                 `json:"sample_seconds"`
+	SampleIntervalSeconds int64                 `json:"sample_interval_seconds"`
+	Accounts              []usageHistoryAccount `json:"accounts"`
+	Persistent            bool                  `json:"persistent"`
+	StorageError          bool                  `json:"storage_error"`
 }
 
 func usageWindowFields(fields map[string]json.RawMessage) [usageWindowCount]json.RawMessage {
@@ -373,6 +375,17 @@ func decodeSystemUsageHistory(data []byte) (SystemUsageHistory, bool) {
 		history.BucketSeconds < 1 || history.BucketSeconds > maxHistoryQueryValue ||
 		history.SampleSeconds < minUsageSampleSeconds || history.SampleSeconds > maxUsageSampleSeconds {
 		return SystemUsageHistory{}, false
+	}
+	// Older supervisors predate the background sampler. Zero means unknown or
+	// disabled; consumers fall back to the per-observation coverage so their
+	// freshness warning keeps its old meaning.
+	history.SampleIntervalSeconds = 0
+	if raw := root["sample_interval_seconds"]; raw != nil {
+		value, ok := usageInteger(raw, 0, maxUsageSampleInterval)
+		if !ok {
+			return SystemUsageHistory{}, false
+		}
+		history.SampleIntervalSeconds = value
 	}
 	bucketCount := (spanSeconds + history.BucketSeconds - 1) / history.BucketSeconds
 	if bucketCount < 1 || bucketCount > maxHistoryBuckets {

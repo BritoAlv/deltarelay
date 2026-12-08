@@ -12,10 +12,12 @@ import {
   formatAllowanceUnit,
   formatBucketCoverage,
   formatPercentX100,
+  formatSampleInterval,
   hasLimited,
   latestObservation,
   noRecentFetch,
   resetIndices,
+  sampleIntervalSeconds,
   scaleMaximum,
   selectAccount,
 } from "../src/lib/usage-history-view.js"
@@ -86,6 +88,43 @@ test("latest observation ignores empty buckets and no-recent-fetch measures the 
     accounts: [{ label: "Build key", active: true, buckets }],
   })
   assert.equal(noRecentFetch(historical, latestObservation(historical.accounts[0]!)), false)
+})
+
+test("no-recent-fetch follows the background sampling interval", () => {
+  const latestEnd = start + 3_600_000
+  const buckets = [{ samples: 30 }]
+  const history = makeUsageHistory({
+    start,
+    end: latestEnd + 30 * 60_000,
+    bucketSeconds: 3_600,
+    sampleSeconds: 120,
+    sampleIntervalSeconds: 3_600,
+    accounts: [{ label: "Build key", active: true, buckets }],
+  })
+  const latest = latestObservation(history.accounts[0]!)
+  assert.equal(sampleIntervalSeconds(history), 3_600)
+  assert.equal(noRecentFetch(history, latest), false)
+  const stale = makeUsageHistory({
+    start,
+    end: latestEnd + 3 * 3_600_000,
+    bucketSeconds: 3_600,
+    sampleSeconds: 120,
+    sampleIntervalSeconds: 3_600,
+    accounts: [{ label: "Build key", active: true, buckets }],
+  })
+  assert.equal(noRecentFetch(stale, latestObservation(stale.accounts[0]!)), true)
+  const disabled = makeUsageHistory({
+    start,
+    end: latestEnd + 30 * 60_000,
+    bucketSeconds: 3_600,
+    sampleSeconds: 120,
+    sampleIntervalSeconds: 0,
+    accounts: [{ label: "Build key", active: true, buckets }],
+  })
+  assert.equal(sampleIntervalSeconds(disabled), 120)
+  assert.equal(noRecentFetch(disabled, latestObservation(disabled.accounts[0]!)), true)
+  assert.equal(formatSampleInterval(120), "2min")
+  assert.equal(formatSampleInterval(3_600), "1h")
 })
 
 test("coverage uses observed seconds and the full history span", () => {
@@ -219,7 +258,9 @@ test("chart copy and aria labels describe the selected allowance and recorded st
   assert.match(all, /Latest recorded observation ended/)
   assert.match(all, /Observed/)
   assert.match(all, /cumulative consumption for all allowances/)
-  assert.match(all, /No recent usage fetch/)
+  assert.doesNotMatch(all, /No recent usage sample/)
+  const stale = chartAriaLabel({ account, history: { ...contract, sample_interval_seconds: 0 }, rangeLabel: "Last 30 days", view: "cumulative", scale: "all", paused: false, error: "" })
+  assert.match(stale, /No recent usage sample/)
   const paused = chartAriaLabel({ account, history: contract, rangeLabel: "Last 30 days", view: "level", scale: "all", paused: true, error: "Usage history took too long to respond." })
   assert.match(paused, /Dashboard paused/)
   assert.match(paused, /meter level/)

@@ -1383,7 +1383,7 @@ test("overview records a fully observed historical Go allowance range without a 
     assert.equal(status?.textContent, "Recorded")
     const notice = page.document.querySelector<HTMLElement>("#go-allowance-notice")!
     assert.equal(notice.hidden, true)
-    assert.doesNotMatch(notice.textContent ?? "", /No recent usage fetch/)
+    assert.doesNotMatch(notice.textContent ?? "", /No recent usage sample/)
     assert.equal(notice.classList.contains("warning"), false)
   } finally {
     dashboard.destroy()

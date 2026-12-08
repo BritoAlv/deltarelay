@@ -150,10 +150,11 @@ unfinished provider work is marked interrupted, never automatically regenerated.
   Unix socket. They do not depend on gateway availability. `/api/system/history`
   and `/api/system/usage-history` are bounded read-only aggregates of the
   supervisor's local state and usage histories, not file proxies. Usage history
-  is recorded only at the existing System/Health usage read, so it requires the
-  managed supervisor and never adds a background provider request. Controls
-  remain disabled when the supervisor is absent, stale, unmanaged, or does not
-  support the action.
+  is fed by the supervisor's background Go-key-only sampler and by the existing
+  System/Health usage reads, so it requires the managed supervisor. The sampler
+  performs read-only usage checks on `usage_sample_interval` (default one hour)
+  and never sends a model request. Controls remain disabled when the supervisor
+  is absent, stale, unmanaged, or does not support the action.
 - The architecture map separates caller → service model requests and returning
   responses from control/ownership connections. Dependency arrows point toward
   the prerequisite, including transport → network. The dashed remote computer

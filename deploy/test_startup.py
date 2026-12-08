@@ -165,6 +165,16 @@ class LauncherTest(unittest.TestCase):
         with self.assertRaisesRegex(ProviderError, '^remote_provider_required$'):
             validate(config)
 
+    def test_usage_sample_interval_is_bounded(self):
+        from supervision.config import validate
+        for value in (0, 60, 3600, 86400):
+            with self.subTest(value=value):
+                validate({**self.config, 'usage_sample_interval': value})
+        for value in (-1, 59, 86401, True, 1.5, '3600', None):
+            with self.subTest(value=value):
+                with self.assertRaises(ProviderError):
+                    validate({**self.config, 'usage_sample_interval': value})
+
     def test_only_current_controller_status_is_reused(self):
         for version in (1, True, 3, None):
             with patch('supervision.control.control_request', return_value=(200, {'version': version})):

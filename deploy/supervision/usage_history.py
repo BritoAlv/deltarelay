@@ -1,10 +1,10 @@
 """Private, append-only timeline of successful OpenCode allowance observations.
 
-The supervisor records usage only when its existing ``SystemHealth`` usage
-collector succeeds, which happens on a System/Health read. There is no timer or
-background usage fetch: history accumulates only while something asks for the
-health view, and missing periods stay uncovered instead of being filled with a
-guessed value.
+The supervisor records usage whenever its ``SystemHealth`` usage collector
+succeeds: a background Go-key-only sample every configured interval, and the
+existing 30-second usage refresh while a System/Health view is open. Failed
+reads add nothing, so missing periods stay uncovered instead of being filled
+with a guessed value.
 
 Each line is a compact JSON array::
 
@@ -18,8 +18,8 @@ and each window's percent/limited/reset time are stored. API keys, credential or
 workspace identifiers, response bodies, and provider error text never reach this
 file. The account scope itself lives in a separate private ``usage-scope`` file
 so opaque IDs stay stable across supervisor restarts. One observation covers at
-most ``SAMPLE_SECONDS`` forward; a single health read never paints a long
-fabricated timeline.
+most ``SAMPLE_SECONDS`` forward; a single sample never paints a long fabricated
+timeline.
 """
 
 import json
@@ -37,6 +37,7 @@ from .state_history import MAX_QUERY_VALUE, parse_query, stamp
 
 
 SAMPLE_SECONDS = 120
+MAX_SAMPLE_INTERVAL_SECONDS = 86400
 MAX_ACCOUNTS = 100
 MAX_LABEL_POINTS = 80
 MAX_RESET_MILLIS = MAX_QUERY_VALUE * 1000 + 999
@@ -300,10 +301,14 @@ def _coverage(end, observations, index):
 class UsageHistory:
     """Append-only observation log with bounded per-bucket aggregation."""
 
-    def __init__(self, path, *, clock=None, journal=None):
+    def __init__(self, path, *, clock=None, journal=None, sample_interval_seconds=0):
+        if (type(sample_interval_seconds) is not int or
+                not 0 <= sample_interval_seconds <= MAX_SAMPLE_INTERVAL_SECONDS):
+            raise ValueError('invalid sample interval')
         self.path = Path(path)
         self.clock = clock or time.time
         self.journal = journal
+        self.sample_interval_seconds = sample_interval_seconds
         self.lock = threading.RLock()
         self.storage_error = False
         self.closed = False
@@ -427,8 +432,7 @@ class UsageHistory:
         return self._response('ready', tracking, generated, start, end, bucket,
                               accounts, storage_error)
 
-    @staticmethod
-    def _response(state, tracking, generated, start, end, bucket, accounts, storage_error):
+    def _response(self, state, tracking, generated, start, end, bucket, accounts, storage_error):
         return {
             'version': 1,
             'state': state,
@@ -438,6 +442,7 @@ class UsageHistory:
             'end': stamp(end),
             'bucket_seconds': bucket,
             'sample_seconds': SAMPLE_SECONDS,
+            'sample_interval_seconds': self.sample_interval_seconds,
             'accounts': accounts,
             'persistent': not storage_error,
             'storage_error': storage_error,

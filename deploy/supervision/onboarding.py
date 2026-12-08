@@ -88,6 +88,7 @@ def create_config(project, path):
         'relay_token_file': str(path.parent / 'relay.token'), 'local_token_file': str(local),
         'relay_state_file': str(profile / 'relay-state.json'),
         'opencode_service_file': str(service_file), 'opencode_directory': str(project),
+        'usage_sample_interval': 3600,
         'setup': {'project': str(project), 'config_file': str(path)},
         'components': {
             'dashboard': {

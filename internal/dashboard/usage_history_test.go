@@ -35,6 +35,22 @@ func TestUsageHistoryContractAndDecoder(t *testing.T) {
 	}
 }
 
+func TestUsageHistoryDefaultsMissingSampleIntervalToZero(t *testing.T) {
+	var value map[string]any
+	if json.Unmarshal(contracts.Read(t, "usage-history-v1.json"), &value) != nil {
+		t.Fatal("invalid fixture")
+	}
+	delete(value, "sample_interval_seconds")
+	data, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, ok := decodeSystemUsageHistory(data)
+	if !ok || history.SampleIntervalSeconds != 0 {
+		t.Fatalf("missing interval should report zero: ok=%v interval=%d", ok, history.SampleIntervalSeconds)
+	}
+}
+
 func TestUsageHistoryEndpointIsBoundedAndStripsSupervisorExtras(t *testing.T) {
 	fixture := contracts.Read(t, "usage-history-v1.json")
 	var calls atomic.Int32

@@ -167,6 +167,7 @@ USAGE_MAX_QUERY = 253402300799
 USAGE_MAX_SPAN = 3660 * 86400
 USAGE_MIN_SAMPLE = 30
 USAGE_MAX_SAMPLE = 300
+USAGE_MAX_SAMPLE_INTERVAL = 86400
 USAGE_MAX_LEVEL = 10000
 USAGE_MAX_SAFE_INTEGER = 2 ** 53 - 1
 USAGE_MAX_SAMPLES = 1_000_000_000
@@ -305,6 +306,9 @@ def usage_history_valid(value):
     if (not usage_integer(bucket_seconds, 1, USAGE_MAX_QUERY) or
             not usage_integer(sample_seconds, USAGE_MIN_SAMPLE, USAGE_MAX_SAMPLE)):
         return False
+    if 'sample_interval_seconds' in value and not usage_integer(
+            value['sample_interval_seconds'], 0, USAGE_MAX_SAMPLE_INTERVAL):
+        return False
     start = usage_time(value['start'])
     end = usage_time(value['end'])
     tracking = usage_time(value['tracking_since'])
@@ -364,6 +368,7 @@ def usage_single_bucket(bucket_seconds, start=None, end=None):
         'end': stamp(end),
         'bucket_seconds': bucket_seconds,
         'sample_seconds': 120,
+        'sample_interval_seconds': 3600,
         'accounts': [{
             'id': '0' * 31 + '1',
             'label': 'Key 001',

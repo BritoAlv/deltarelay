@@ -29,17 +29,21 @@ class SystemHealth:
         }
         dashboard = config['components'].get('dashboard', {}).get('command', [])
         service = dashboard_option(dashboard, 'opencode-service-file', config.get('opencode_service_file', ''))
+        self.background_command = None
         if service:
             integration = dashboard_option(dashboard, 'auth-integration', 'openai')
             options = ['--opencode-service-file', service, '--auth-integration', integration,
                        '--account-scope', scope if scope is not None else new_scope()]
             self.commands.update({source: [*prefix, source, *options] for source in ('auth', 'usage')})
+            self.background_command = [*self.commands['usage'], '--keys-only']
         self.usage_history = usage_history
         self.stop = stop
         self.lock = threading.Lock()
         self.pending = {}
         self.next_check = {}
         self.cache_keys = {}
+        self.usage_last_ok = None
+        self.sampler = None
         self.cache = {source: {'state': 'sampling' if source in self.commands else 'not_configured',
                                'checked_at': None, 'error': '', 'value': None}
                       for source in self.intervals}
@@ -49,8 +53,7 @@ class SystemHealth:
             now = time.monotonic()
             for source in self.commands:
                 if source not in self.pending and self.next_check.get(source, 0) <= now and not self.stop.is_set():
-                    finished = self.pending[source] = threading.Event()
-                    threading.Thread(target=self.refresh, args=(source, finished), daemon=True).start()
+                    self._start_locked(source)
             fast = [self.pending[source] for source in ('gateway', 'auth') if source in self.pending]
         # Give a first, fast local read time to settle. Slow diagnostics never
         # hold up controls, or block this response on a provider usage endpoint.
@@ -60,41 +63,95 @@ class SystemHealth:
         with self.lock:
             return copy.deepcopy(self.cache)
 
-    def refresh(self, source, finished):
+    def _start_locked(self, source, *, keys_only=False):
+        """Start one refresh while the caller already owns ``self.lock``."""
+        pending = self.pending.get(source)
+        if pending is not None:
+            return pending
+        if source not in self.commands or self.stop.is_set():
+            return None
+        finished = self.pending[source] = threading.Event()
+        threading.Thread(target=self.refresh, args=(source, finished, keys_only), daemon=True).start()
+        return finished
+
+    def sample_usage(self):
+        """Start a background Go-key-only usage sample, or join one in flight."""
+        with self.lock:
+            if self.background_command is None:
+                return None
+            return self._start_locked('usage', keys_only=True)
+
+    def usage_sample_ok(self):
+        with self.lock:
+            return self.usage_last_ok is True
+
+    def start_sampling(self, interval):
+        """Run the Go-key-only usage producer without waiting for a health read."""
+        if self.sampler is not None or self.background_command is None or interval <= 0:
+            return
+        from .usage_sampler import UsageSampler
+        self.sampler = UsageSampler(self, interval)
+        self.sampler.start()
+
+    def close(self):
+        sampler, self.sampler = self.sampler, None
+        if sampler is not None:
+            sampler.close()
+
+    def refresh(self, source, finished, keys_only=False):
         result = None
         error = 'diagnostics_unavailable'
+        benign_no_keys = False
+        command = self.background_command if keys_only else self.commands[source]
         try:
-            value = strict_json(run_command(self.commands[source], timeout=12 if source == 'usage' else 6,
+            value = strict_json(run_command(command, timeout=12 if source == 'usage' else 6,
                                              cancel=self.stop, limit=131072))
             if isinstance(value, dict):
-                if 'error' in value:
+                if value.get('error') == 'go_keys_not_configured' and keys_only:
+                    benign_no_keys = True
+                    error = 'go_keys_not_configured'
+                elif 'error' in value:
                     if isinstance(value['error'], str) and re.fullmatch('[a-z_]{1,64}', value['error']):
                         error = value['error']
                 elif valid_observation(source, value):
                     result = value
         except (OSError, ValueError, ProviderError, RecursionError):
             pass
-        with self.lock:
-            previous = self.cache[source]['value']
-            if result is not None:
-                if source == 'usage':
-                    if self.usage_history is not None:
-                        self.usage_history.observe(result)
-                    keys = result.pop('cache_keys', {})
-                    old = {account['id']: account for account in ((previous or {}).get('accounts') or [])}
-                    for account in result.get('accounts') or []:
-                        identifier = account['id']
-                        saved = old.get(identifier)
-                        if (account['state'] == 'unavailable' and saved and 'allowance' in saved
-                                and keys.get(identifier) and keys[identifier] == self.cache_keys.get(identifier)):
-                            account['allowance'] = dict(saved['allowance'], stale=True)
-                    self.cache_keys = keys
-                self.cache[source] = {'state': 'ready', 'value': result, 'checked_at': stamp(), 'error': ''}
-            else:
-                self.cache[source].update(state='stale' if previous is not None else 'unavailable', error=error)
-            self.next_check[source] = time.monotonic() + self.intervals[source]
-            del self.pending[source]
-            finished.set()
+        finally:
+            with self.lock:
+                try:
+                    previous = self.cache[source]['value']
+                    if result is not None:
+                        if source == 'usage':
+                            if self.usage_history is not None:
+                                self.usage_history.observe(result)
+                            keys = result.pop('cache_keys', {})
+                            old = {account['id']: account for account in ((previous or {}).get('accounts') or [])}
+                            for account in result.get('accounts') or []:
+                                identifier = account['id']
+                                saved = old.get(identifier)
+                                if (account['state'] == 'unavailable' and saved and 'allowance' in saved
+                                        and keys.get(identifier) and keys[identifier] == self.cache_keys.get(identifier)):
+                                    account['allowance'] = dict(saved['allowance'], stale=True)
+                            self.cache_keys = keys
+                        self.cache[source] = {'state': 'ready', 'value': result, 'checked_at': stamp(), 'error': ''}
+                        if source == 'usage':
+                            self.usage_last_ok = True
+                    elif benign_no_keys:
+                        # No saved Go key is a normal background state. Keep the
+                        # health cache untouched so a Console fallback observation
+                        # remains available, and let the next health read run.
+                        self.next_check[source] = 0
+                        self.usage_last_ok = True
+                    else:
+                        self.cache[source].update(state='stale' if previous is not None else 'unavailable', error=error)
+                        if source == 'usage':
+                            self.usage_last_ok = False
+                    if not benign_no_keys:
+                        self.next_check[source] = time.monotonic() + self.intervals[source]
+                finally:
+                    self.pending.pop(source, None)
+                    finished.set()
 
     def snapshot(self, status):
         cache = self.observations()

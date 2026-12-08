@@ -20,6 +20,7 @@ import {
   formatAllowanceUnit,
   formatBucketCoverage,
   formatPercentX100,
+  formatSampleInterval,
   goAllowanceScales,
   goAllowanceViews,
   hasLimited,
@@ -307,7 +308,11 @@ export function mountGoAllowanceHistory(root: HTMLElement): GoAllowanceHistoryFe
       messages.push({ html: "<strong>Dashboard paused.</strong> This panel is not re-reading history; the last loaded response is shown.", warning: false })
     } else if (history && latest && noRecentFetch(history, latest)) {
       const gap = span((Date.parse(history.end) - latest.end) / 1_000)
-      messages.push({ html: `<strong>No recent usage fetch.</strong> The last recorded observation ended <time datetime="${escapeHtml(new Date(latest.end).toISOString())}">${escapeHtml(formatDateTime(latest.end))}</time>, ${escapeHtml(gap)} before the end of this range. History updates only when Go usage is fetched; <a href="/system">open System health</a> to record new observations.`, warning: true })
+      const interval = history.sample_interval_seconds ?? 0
+      const source = interval > 0
+        ? `Background sampling runs every ${escapeHtml(formatSampleInterval(interval))}; check that the supervisor and the OpenCode service are running.`
+        : 'Background sampling is off; <a href="/system">open System health</a> to record new observations.'
+      messages.push({ html: `<strong>No recent usage sample.</strong> The last recorded observation ended <time datetime="${escapeHtml(new Date(latest.end).toISOString())}">${escapeHtml(formatDateTime(latest.end))}</time>, ${escapeHtml(gap)} before the end of this range. ${source}`, warning: true })
     }
     if (history && history.state === "ready" && history.accounts.length === 0 && activeAccount) {
       messages.push({ html: `<strong>Active key <span dir="auto">${escapeHtml(activeAccount.label)}</span></strong> has no recorded history in this range.`, warning: false })
@@ -317,9 +322,14 @@ export function mountGoAllowanceHistory(root: HTMLElement): GoAllowanceHistoryFe
 
   function coveredText(history: SystemUsageHistory, account: UsageHistoryAccount): string {
     const state = coverage(account, history)
+    const interval = history.sample_interval_seconds ?? 0
+    const cadence = interval > 0
+      ? `Background samples are expected every ${escapeHtml(formatSampleInterval(interval))}.`
+      : "History records only while System health checks run."
+    const basis = "Consumption between successful samples is attributed to the closing bucket; gaps are not zero."
     return state.full
-      ? "Totals cover the whole selected range."
-      : `Totals cover <strong>${escapeHtml(span(state.observedSeconds))}</strong> of ${escapeHtml(span(state.spanSeconds))} with recorded observations. Unobserved time is excluded, not counted as zero.`
+      ? `Recorded observations cover the whole selected range. ${cadence} ${basis}`
+      : `Recorded observations describe <strong>${escapeHtml(span(state.observedSeconds))}</strong> of ${escapeHtml(span(state.spanSeconds))}. ${cadence} ${basis}`
   }
 
   function footerMarkup(history: SystemUsageHistory | null, account: UsageHistoryAccount | null): string {
@@ -330,9 +340,11 @@ export function mountGoAllowanceHistory(root: HTMLElement): GoAllowanceHistoryFe
     }
     const latest = latestObservation(account)
     const tracking = `<time datetime="${escapeHtml(history.tracking_since)}">${escapeHtml(formatDateTime(Date.parse(history.tracking_since)))}</time>`
+    const interval = history.sample_interval_seconds ?? 0
+    const cadence = interval > 0 ? `Background sample every ${escapeHtml(formatSampleInterval(interval))}` : "Health checks only"
     return latest
-      ? `Tracking since ${tracking} · Last recorded <time datetime="${escapeHtml(new Date(latest.end).toISOString())}">${escapeHtml(formatDateTime(latest.end))}</time>`
-      : `Tracking since ${tracking} · No recorded observation`
+      ? `${cadence} · Tracking since ${tracking} · Last recorded <time datetime="${escapeHtml(new Date(latest.end).toISOString())}">${escapeHtml(formatDateTime(latest.end))}</time>`
+      : `${cadence} · Tracking since ${tracking} · No recorded observation`
   }
 
   function legendItem(label: string, swatch: string): string {
@@ -396,7 +408,7 @@ export function mountGoAllowanceHistory(root: HTMLElement): GoAllowanceHistoryFe
       return
     }
     if (history) {
-      placeholder("No recorded Go allowance history in this range.", "History appears after Go usage is fetched, primarily while System health is open.", false)
+      placeholder("No recorded Go allowance history in this range.", "History appears after the first background Go API-key sample or a System health check.", false)
       return
     }
     if (paused) {
@@ -618,7 +630,11 @@ export function mountGoAllowanceHistory(root: HTMLElement): GoAllowanceHistoryFe
     const history = historyForRange()
     const account = accountFor(history)
     const loadingActive = currentlyLoading()
-    subtitle.textContent = `${range?.label ?? "Selected range"} · recorded observations, not live`
+    const interval = history?.sample_interval_seconds ?? 0
+    const cadence = history
+      ? interval > 0 ? `background every ${formatSampleInterval(interval)}` : "health checks only"
+      : "recorded observations, not live"
+    subtitle.textContent = `${range?.label ?? "Selected range"} · ${cadence}`
     summary.setAttribute("aria-busy", String(!snapshotReady || loadingActive))
     const placeholderValue = summaryPlaceholder()
     for (const window of usageHistoryWindows) {

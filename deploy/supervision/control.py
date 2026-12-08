@@ -239,6 +239,7 @@ def main(argv=None):
             intent = supervisor.state.intent_copy()
             intent['components'].update({name: False for name in ('opencode', *FRONTENDS)})
             supervisor.persist_intent(intent)
+        supervisor.start_usage_sampling()
         worker = threading.Thread(target=supervisor.monitor, daemon=True)
         worker.start()
         while not supervisor.stop.is_set():

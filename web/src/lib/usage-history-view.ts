@@ -81,10 +81,22 @@ export function latestObservation(account: UsageHistoryAccount | null): LatestOb
   return latest
 }
 
+export function sampleIntervalSeconds(history: SystemUsageHistory): number {
+  const interval = history.sample_interval_seconds
+  return interval !== undefined && interval > 0 ? interval : history.sample_seconds
+}
+
+export function formatSampleInterval(seconds: number): string {
+  if (seconds >= 86_400) return `${Math.round(seconds / 86_400)}d`
+  if (seconds >= 3_600) return `${Math.round(seconds / 3_600)}h`
+  if (seconds >= 60) return `${Math.round(seconds / 60)}min`
+  return `${Math.round(seconds)}s`
+}
+
 export function noRecentFetch(history: SystemUsageHistory, latest: LatestObservation | null): boolean {
   if (!latest) return false
   const end = Date.parse(history.end)
-  return end - latest.end > history.sample_seconds * 1_000 * noRecentFetchIntervals
+  return end - latest.end > sampleIntervalSeconds(history) * 1_000 * noRecentFetchIntervals
 }
 
 export function coverage(account: UsageHistoryAccount, history: SystemUsageHistory): UsageCoverage {
@@ -169,19 +181,23 @@ export function chartAriaLabel(input: ChartAriaInput): string {
   const state = coverage(account, history)
   const coverageText = state.full
     ? "Coverage is the whole range."
-    : `Observed ${span(state.observedSeconds)} of ${span(state.spanSeconds)}; totals cover observed buckets only.`
+    : `Observed ${span(state.observedSeconds)} of ${span(state.spanSeconds)}; consumption between successful samples is attributed to the closing bucket.`
   const latestText = latest ? `Latest recorded observation ended ${formatDateTime(latest.end)}.` : "No recorded observation."
   const chartText = view === "level"
     ? "Chart shows meter level at each recorded bucket from 0 to 100 percent."
     : scale === "all"
       ? "Chart shows cumulative consumption for all allowances on a shared scale."
       : `Chart shows cumulative consumption for the ${usageWindowLabels[scale]} allowance only, with 100% at one allowance.`
+  const interval = history.sample_interval_seconds ?? 0
+  const cadence = interval > 0
+    ? `Background samples every ${formatSampleInterval(interval)}.`
+    : "History records only during health checks."
   const stateText = [
-    noRecentFetch(history, latest) ? "No recent usage fetch." : "",
+    noRecentFetch(history, latest) ? "No recent usage sample." : "",
     paused ? "Dashboard paused." : "",
     error,
   ].filter(Boolean).join(" ")
-  return `${account.label}. ${rangeLabel}. Recorded OpenCode Go allowance history. ${chartText} Consumed in this range: ${totals}. ${latestText} ${coverageText} ${stateText}`
+  return `${account.label}. ${rangeLabel}. Recorded OpenCode Go allowance history. ${chartText} Consumed in this range: ${totals}. ${latestText} ${coverageText} ${cadence} ${stateText}`
     .replace(/\s+/g, " ")
     .trim()
 }

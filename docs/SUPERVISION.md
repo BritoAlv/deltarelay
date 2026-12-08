@@ -196,6 +196,12 @@ the same identity/state directory as the gateway. Each component can use:
   and optional `env` adds string variables. Each click runs the command once; the
   editor is never tracked, restarted, or stopped afterwards. Restart the supervisor
   after changing it.
+- Optional top-level `usage_sample_interval` (seconds; default `3600`): how often
+  the supervisor queries saved OpenCode Go API keys in the background. `0`
+  disables background sampling and leaves usage history to System health reads.
+  Values other than `0` must be between 60 and 86400 seconds. The sampler starts
+  with the supervisor and runs whether or not a dashboard is open. It never uses
+  the Console sign-in fallback and never sends a model request.
 
 The synthesized gate exists only for the running supervisor's lifetime. To
 customize its command later, add an explicit `components.gate` and restart the
@@ -518,12 +524,16 @@ are invalid, the map reports the actual blocker instead of bypassing it.
   contains no commands, paths, credentials, or probe output. A missing heartbeat
   gap is recorded as **off**; a previously observed state is never extended
   across a period when the supervisor was not running.
-- The supervisor also appends successful OpenCode allowance observations to a
+- The supervisor also appends successful OpenCode Go allowance observations to a
   private `usage-history.jsonl` (mode 600) so the dashboard can chart rolling,
-  weekly, and monthly consumption over time. History accrues only when the
-  existing usage collector already runs for a System/Health read; there is no
-  timer, background poll, or extra provider request, and periods without a
-  successful observation stay uncovered rather than being filled in. Each line
+  weekly, and monthly consumption over time. A background producer queries the
+  saved OpenCode Go API keys (including inactive keys) immediately after local
+  startup and then every `usage_sample_interval` seconds; it explicitly does not
+  use the Console sign-in fallback. A System/Health read keeps its existing
+  30-second usage refresh while it is open, and both producers append to the
+  same log. A failed background read or a background read with no Go keys
+  appends nothing, so periods without a successful observation stay uncovered
+  rather than being filled in. Each line
   stores the observation time, an opaque per-install account ID, the display
   label and active flag, and each window's percent/limited/reset time. API keys,
   credential/workspace identifiers, provider error text, and response bodies are
@@ -531,11 +541,13 @@ are invalid, the map reports the actual blocker instead of bypassing it.
   file so IDs stay stable across supervisor restarts and old history stays
   attached to the same account. If history already holds account observations
   (or its file cannot be inspected) and that scope file is missing or invalid,
-  the supervisor fails closed instead of silently re-keying stored accounts. `GET /api/system/usage-history` exposes only the
-  bounded version 1 aggregate with the same `start`, `end`, and `bucket`
-  grammar, span, and bucket limits as state history. A standalone dashboard that
-  fetches usage directly has no supervisor store, so usage history requires the
-  managed supervisor, consistent with state history.
+  the supervisor fails closed instead of silently re-keying stored accounts.
+  `GET /api/system/usage-history` exposes only the bounded version 1 aggregate
+  with the same `start`, `end`, and `bucket` grammar, span, and bucket limits as
+  state history, plus the background sampling cadence so consumers can
+  distinguish normal sparse sampling from a stalled producer. A standalone
+  dashboard that fetches usage directly has no supervisor store, so usage
+  history requires the managed supervisor, consistent with state history.
 - Stale supervisor status disables lifecycle actions and marks observed evidence
   stale. Manual refresh still works. An unavailable dashboard→supervisor edge
   does not make an otherwise reachable relay look healthy.

@@ -19,6 +19,8 @@ import (
 
 const goUsageCacheTTL = 30 * time.Second
 
+var errGoKeysNotConfigured = errors.New("go_keys_not_configured")
+
 // API keys are sent only to OpenCode's usage endpoint, never a URL supplied by
 // the browser or credential metadata. Redirects are disabled by h.client.
 const goUsageURL = "https://opencode.ai/zen/go/v1/usage"
@@ -118,7 +120,7 @@ func (h *Handler) goAllowances(ctx context.Context) (*GoAllowance, []GoAccountUs
 }
 
 func (h *Handler) refreshGoAllowance(ctx context.Context) {
-	usage, accounts, err := h.readGoUsage(ctx)
+	usage, accounts, err := h.readGoUsage(ctx, false)
 	h.usageMu.Lock()
 	defer h.usageMu.Unlock()
 	h.usageRefreshing = false
@@ -152,7 +154,7 @@ func (h *Handler) refreshGoAllowance(ctx context.Context) {
 	h.usageCache = usage
 }
 
-func (h *Handler) readGoUsage(ctx context.Context) (*GoAllowance, []GoAccountUsage, error) {
+func (h *Handler) readGoUsage(ctx context.Context, keysOnly bool) (*GoAllowance, []GoAccountUsage, error) {
 	base, password, err := h.openCodeService()
 	if err != nil {
 		return nil, nil, err
@@ -172,11 +174,17 @@ func (h *Handler) readGoUsage(ctx context.Context) (*GoAllowance, []GoAccountUsa
 	for _, credential := range *payload.Data {
 		// Saved, inactive keys are intentional: switching accounts must not be
 		// necessary just to see their allowances. Never activate or resolve them.
-		if (credential.Integration == "opencode-go" || credential.Integration == "opencode") && credential.Value.Type == "key" && credential.Value.Key != "" && credential.ID != "" {
+		// Background sampling is restricted to OpenCode Go keys; Console
+		// credentials and the Console usage fallback stay out of that producer.
+		integration := credential.Integration == "opencode-go" || (!keysOnly && credential.Integration == "opencode")
+		if integration && credential.Value.Type == "key" && credential.Value.Key != "" && credential.ID != "" {
 			keys = append(keys, credential)
 		}
 	}
 	if len(keys) == 0 {
+		if keysOnly {
+			return nil, nil, errGoKeysNotConfigured
+		}
 		// Retain Console-sign-in usage when no API keys are saved.
 		usage, err := h.readGoAllowance(ctx)
 		return usage, nil, err

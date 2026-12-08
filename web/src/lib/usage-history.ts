@@ -20,6 +20,7 @@ const maxHistoryQueryValue = 253_402_300_799
 const maxSpanSeconds = 3660 * 86_400
 const minSampleSeconds = 30
 const maxSampleSeconds = 300
+const maxSampleIntervalSeconds = 86_400
 const maxLevelPercent = 10_000
 const maxSamples = 1_000_000_000
 const maxLabelCharacters = 80
@@ -69,6 +70,8 @@ export interface SystemUsageHistory {
   end: string
   bucket_seconds: number
   sample_seconds: number
+  /** Expected interval between background samples; 0 means health checks only. */
+  sample_interval_seconds?: number
   accounts: UsageHistoryAccount[]
   persistent: boolean
   storage_error: boolean
@@ -239,6 +242,8 @@ export function isSystemUsageHistory(value: unknown): value is SystemUsageHistor
   const sample = value.sample_seconds
   if (!safeInteger(bucket) || bucket < 1 || bucket > maxHistoryQueryValue) return false
   if (!safeInteger(sample) || sample < minSampleSeconds || sample > maxSampleSeconds) return false
+  if (value.sample_interval_seconds !== undefined &&
+      (!safeInteger(value.sample_interval_seconds) || value.sample_interval_seconds > maxSampleIntervalSeconds)) return false
   const start = Date.parse(value.start)
   const end = Date.parse(value.end)
   const generated = Date.parse(value.generated_at)

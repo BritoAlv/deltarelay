@@ -9,6 +9,7 @@
   "local_token_file": "/home/YOU/.config/deltarelay/local.token",
   "relay_state_file": "/home/YOU/.local/state/deltarelay/relay-state.json",
   "internet_check_url": "https://example.com/",
+  "usage_sample_interval": 3600,
   "remote": {
     "command": ["/usr/bin/python3", "-B", "/absolute/path/to/deltarelay/deploy/providers/ssh.py"],
     "config_file": "/home/YOU/.config/deltarelay/ssh.json"

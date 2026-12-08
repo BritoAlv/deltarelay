@@ -68,7 +68,10 @@ Active contract distinctions:
   observed buckets carry non-null levels, limits, and reset times. Coverage is
   observation-capped, gaps stay uncovered, observed seconds cannot exceed
   samples times `sample_seconds`, and samples per bucket/total are at most
-  1,000,000,000. Rolling, weekly, and monthly consumption is cumulative and may
+  1,000,000,000. Optional `sample_interval_seconds` (0 to 86,400) is the expected
+  background sampling cadence; `0` means background sampling is disabled and
+  consumers fall back to `sample_seconds` when the field is absent. Rolling,
+  weekly, and monthly consumption is cumulative and may
   exceed 100% while reset drops remain visible in levels; a strictly later
   `resets_at` starts a new window whose consumption delta is the current
   percent. Accounts are ordered active first, then by label code point, then

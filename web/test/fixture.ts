@@ -183,6 +183,7 @@ export interface UsageHistorySeed {
   end: number
   bucketSeconds?: number
   sampleSeconds?: number
+  sampleIntervalSeconds?: number
   trackingSince?: number
   generatedAt?: number
   state?: "ready" | "not_configured"
@@ -274,6 +275,7 @@ export function makeUsageHistory(seed: UsageHistorySeed): SystemUsageHistory {
     end: new Date(end).toISOString(),
     bucket_seconds: bucketSeconds,
     sample_seconds: sampleSeconds,
+    ...(seed.sampleIntervalSeconds === undefined ? {} : { sample_interval_seconds: seed.sampleIntervalSeconds }),
     accounts,
     persistent: seed.persistent ?? true,
     storage_error: seed.storageError ?? false,

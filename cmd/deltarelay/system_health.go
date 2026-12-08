@@ -20,6 +20,7 @@ func systemHealthCommand(ctx context.Context, args []string, stdout, stderr io.W
 	service := flags.String("opencode-service-file", "", "private service registration")
 	integration := flags.String("auth-integration", dashboard.DefaultAuthIntegration, "OAuth integration to check")
 	scope := flags.String("account-scope", "", "per-supervisor identifier scope")
+	keysOnly := flags.Bool("keys-only", false, "read OpenCode Go API keys without the Console fallback")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -44,7 +45,7 @@ func systemHealthCommand(ctx context.Context, args []string, stdout, stderr io.W
 		if *service == "" || *scope == "" {
 			return errors.New("invalid OpenCode health collector configuration")
 		}
-		result, err = dashboard.CollectOpenCodeHealth(ctx, *source, *service, *integration, *scope)
+		result, err = dashboard.CollectOpenCodeHealth(ctx, *source, *service, *integration, *scope, *keysOnly)
 	default:
 		return errors.New("invalid health source")
 	}
