@@ -170,9 +170,8 @@ def main(argv=None):
             return 1
         return 0
     try:
-        config = args.config
-        if config is None:
-            config = default_config()
+        config = args.config or default_config()
+        if not config.exists() and not config.is_symlink():
             console.report('Preparing local configuration and first-run controls')
             create_config(project, config.absolute())
         console.report('Checking local supervisor')

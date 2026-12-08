@@ -43,15 +43,24 @@ class CLITest(unittest.TestCase):
 
     @patch.object(cli, 'start')
     @patch.object(cli, 'create_config')
-    def test_explicit_configuration_never_initializes_setup(self, create, start):
+    def test_missing_explicit_configuration_is_initialized(self, create, start):
         code, output, _ = self.invoke('start', '--config', '/private configuration/host.json', '--color', 'always')
         self.assertEqual(code, 0)
-        create.assert_not_called()
+        create.assert_called_once()
         self.assertEqual(start.call_args.args[1], Path('/private configuration/host.json'))
         self.assertIn('\033[', output)
 
+    @patch.object(cli, 'start')
+    @patch.object(cli, 'create_config')
+    def test_existing_explicit_configuration_is_not_reinitialized(self, create, start):
+        with tempfile.NamedTemporaryFile(suffix='.toml') as handle:
+            code, _, errors = self.invoke('start', '--config', handle.name)
+        self.assertEqual(code, 0, errors)
+        create.assert_not_called()
+
     @patch.object(cli, 'start', side_effect=RuntimeError('secret configuration value'))
-    def test_errors_are_sanitized_and_never_report_ready(self, start):
+    @patch.object(cli, 'create_config')
+    def test_errors_are_sanitized_and_never_report_ready(self, create, start):
         code, output, errors = self.invoke('start', '--config', '/private/host.json')
         self.assertEqual(code, 1)
         self.assertNotIn('Ready', output)
@@ -59,7 +68,8 @@ class CLITest(unittest.TestCase):
         self.assertIn('supervisor.log', errors)
 
     @patch.object(cli, 'start', side_effect=KeyboardInterrupt)
-    def test_interrupt_leaves_services_alone(self, start):
+    @patch.object(cli, 'create_config')
+    def test_interrupt_leaves_services_alone(self, create, start):
         code, _, errors = self.invoke('start', '--config', '/private/host.json')
         self.assertEqual(code, 130)
         self.assertIn('left running', errors)
