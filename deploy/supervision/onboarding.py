@@ -1,5 +1,6 @@
 """Explicit first-run setup, separate from the recovery-only provider contract."""
 
+import contextlib
 import copy
 import io
 import json
@@ -22,6 +23,35 @@ from .history import CAPTURES_NAME, STATS_NAME
 
 
 NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}')
+REMOTE_BINARIES = ('deltarelay', 'deltarelay-install', 'deltarelay-recover')
+REMOTE_BUILD_ENV = {'GOOS': 'linux', 'CGO_ENABLED': '0', 'GOPROXY': 'off',
+                    'GOSUMDB': 'off', 'GOTOOLCHAIN': 'local'}
+
+
+def remote_architecture(machine):
+    return {'x86_64': 'amd64', 'aarch64': 'arm64', 'arm64': 'arm64'}.get(machine)
+
+
+def embedded_remote_binaries(arch):
+    """The Linux tools embedded beside a frozen release executable, if present."""
+    root = getattr(sys, '_MEIPASS', None)
+    if not root:
+        return None
+    directory = Path(root) / 'release_data/remote'
+    binaries = {name: directory / f'{name}-linux-{arch}' for name in REMOTE_BINARIES}
+    return binaries if all(path.is_file() for path in binaries.values()) else None
+
+
+def gateway_upstreams(config):
+    """The gateway's catalog path, or the config-relative fallback."""
+    gateway = config.get('components', {}).get('gateway', {})
+    command = gateway.get('command', []) if isinstance(gateway, dict) else []
+    for index, argument in enumerate(command):
+        if argument == '--upstreams' and index + 1 < len(command):
+            return Path(command[index + 1])
+        if isinstance(argument, str) and argument.startswith('--upstreams='):
+            return Path(argument.partition('=')[2])
+    return Path(config['setup']['config_file']).parent / 'upstreams.json'
 
 
 def private_directory(path):
@@ -237,42 +267,63 @@ class RemoteSetup:
                            'host': request['target'], 'ssh_options': ['-p', str(request['ssh_port'])]}
         provider = SSHProvider(provider_config, run=run)
         prefix = [*provider.ssh, request['target']]
-        self.journal.write('event', 'Checking remote Linux/Python and CPU architecture', component='setup')
-        helper = (project / 'deploy/install_relay.py').read_text()
-        command = ['python3', '-c', helper, '--root', request['remote_directory'],
-                   '--expected-state-id', expected, '--port', str(request['remote_port'])]
-        if auto_port:
-            command.append('--auto-port')
-        machine = json.loads(run([*prefix, shlex.join([*command, '--check'])], timeout=30))
-        arch = {'x86_64': 'amd64', 'aarch64': 'arm64', 'arm64': 'arm64'}.get(machine.get('machine'))
-        if machine.get('system') != 'Linux' or not arch:
+        self.journal.write('event', 'Checking remote Linux and CPU architecture', component='setup')
+        try:
+            platform = run([*prefix, 'uname -s -m'], timeout=30).decode('utf-8', 'strict').split()
+        except UnicodeError:
+            raise ProviderError('unsupported_remote_platform') from None
+        if len(platform) != 2 or platform[0] != 'Linux' or not remote_architecture(platform[1]):
             raise ProviderError('unsupported_remote_platform')
-        go = shutil.which('go')
-        if not go:
-            raise ProviderError('setup_go_required')
-        with tempfile.TemporaryDirectory(prefix='relay-setup-', dir=self.directory) as temporary:
-            binary = Path(temporary) / 'deltarelay'
-            self.journal.write('event', f'Building the Linux {arch} relay offline', component='setup')
-            run([go, '-C', str(project), 'build', '-trimpath', '-o', str(binary), './cmd/deltarelay'],
-                timeout=180,
-                env={'GOOS': 'linux', 'GOARCH': arch, 'CGO_ENABLED': '0',
-                     'GOPROXY': 'off', 'GOSUMDB': 'off', 'GOTOOLCHAIN': 'local'})
-            files = {'deltarelay': binary.read_bytes(), 'relay.token': (token + '\n').encode(),
-                     'upstreams.json': (Path(self.config['setup']['config_file']).parent / 'upstreams.json').read_bytes(),
-                     'recover_relay.py': (project / 'deploy/recover_relay.py').read_bytes()}
+        arch = remote_architecture(platform[1])
+        with contextlib.ExitStack() as resources:
+            binaries = embedded_remote_binaries(arch) if runtime_paths.frozen() else None
+            if binaries is None:
+                go = shutil.which('go')
+                if not go:
+                    raise ProviderError('setup_go_required')
+                temporary = resources.enter_context(
+                    tempfile.TemporaryDirectory(prefix='relay-setup-', dir=self.directory))
+                self.journal.write('event', f'Building the Linux {arch} relay and recovery binaries offline', component='setup')
+                binaries = {}
+                for name in REMOTE_BINARIES:
+                    binary = Path(temporary) / name
+                    run([go, '-C', str(project), 'build', '-trimpath', '-o', str(binary), f'./cmd/{name}'],
+                        timeout=180, env={**REMOTE_BUILD_ENV, 'GOARCH': arch})
+                    binaries[name] = binary
+            files = (('deltarelay', binaries['deltarelay'].read_bytes(), 0o700),
+                     ('deltarelay-recover', binaries['deltarelay-recover'].read_bytes(), 0o700),
+                     ('relay.token', (token + '\n').encode(), 0o600),
+                     ('upstreams.json', gateway_upstreams(self.config).read_bytes(), 0o600))
             archive = io.BytesIO()
             with tarfile.open(fileobj=archive, mode='w') as tar:
-                for name, data in files.items():
+                for name, data, mode in files:
                     entry = tarfile.TarInfo(name)
-                    entry.size, entry.mode = len(data), 0o700 if name == 'deltarelay' else 0o600
+                    entry.size, entry.mode = len(data), mode
                     tar.addfile(entry, io.BytesIO(data))
             # Lock the destination/identity only once a remote mutation may occur.
             # Authentication, preflight, and build failures can still be corrected
             # in the form without leaving an unusable destination reservation.
             if not self.pending.exists():
                 create_file(self.pending, json.dumps(pending).encode())
-            self.journal.write('event', 'Transferring private deployment over SSH and starting the loopback relay', component='setup')
-            result = json.loads(run([*prefix, shlex.join(command)], input=archive.getvalue(), timeout=120))
+            remote_installer = f'/tmp/.deltarelay-install-{secrets.token_hex(8)}'
+            quoted = shlex.quote(remote_installer)
+            try:
+                self.journal.write('event', f'Uploading the Linux {arch} setup helper over SSH', component='setup')
+                run([*prefix, f'cat > {quoted} && chmod 700 {quoted}'],
+                    input=binaries['deltarelay-install'].read_bytes(), timeout=60)
+                command = [remote_installer, '--root', request['remote_directory'],
+                           '--expected-state-id', expected, '--port', str(request['remote_port'])]
+                if auto_port:
+                    command.append('--auto-port')
+                self.journal.write('event', 'Transferring private deployment over SSH and starting the loopback relay', component='setup')
+                result = json.loads(run([*prefix, shlex.join(command)], input=archive.getvalue(), timeout=120))
+            except (ValueError, TypeError, UnicodeError):
+                raise ProviderError('invalid_setup_response') from None
+            finally:
+                try:
+                    run([*prefix, f'rm -f -- {quoted}'], timeout=30)
+                except Exception:
+                    pass  # A best-effort cleanup must not obscure the setup error.
         if (not isinstance(result, dict) or result.get('state_id') != expected or
                 not isinstance(result.get('root'), str) or not result['root'].startswith('/')):
             raise ProviderError('invalid_setup_response')
@@ -284,13 +335,13 @@ class RemoteSetup:
                 raise ProviderError('invalid_setup_response')
             provider_config['remote_port'] = port
             self.journal.write('event', f'Assigned remote relay port: {port}', component='setup')
-        arguments = ['python3', root + '/recover_relay.py', '--root', root,
+        arguments = [root + '/deltarelay-recover', '--root', root,
                      '--expected-state-id', expected, '--port', str(port)]
         if auto_port:
             arguments.append('--auto-port')
         provider_config.update(relay_state_file=root + '/cache/mailbox/identity.json',
                                start_command=arguments, restart_command=[*arguments, '--restart'])
-        provider_file = self.directory / 'setup-provider.json'
+        provider_file = self.directory / 'setup-provider.toml'
         if provider_file.exists() or provider_file.is_symlink():
             if read_config(provider_file) != provider_config:
                 raise ProviderError('setup_configuration_changed')
