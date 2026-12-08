@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
@@ -36,9 +37,29 @@ type Config struct {
 	GatewayURL          string
 	LocalToken          string
 	Assets              string
+	AssetFS             fs.FS
 	ControlSocket       string
 	OpenCodeServiceFile string
 	AuthIntegration     string
+}
+
+// dashboardPages are the only build entry points required at startup.
+var dashboardPages = []string{
+	"index.html",
+	filepath.Join("measurement", "index.html"),
+	filepath.Join("sessions", "index.html"),
+	filepath.Join("controls", "index.html"),
+	filepath.Join("system", "index.html"),
+}
+
+func checkAssetFS(assets fs.FS) bool {
+	for _, page := range dashboardPages {
+		info, err := fs.Stat(assets, page)
+		if err != nil || !info.Mode().IsRegular() {
+			return false
+		}
+	}
+	return true
 }
 
 type Handler struct {
@@ -106,14 +127,13 @@ func New(config Config) (*Handler, error) {
 		}
 		h.control = controlClient(config.ControlSocket)
 	}
-	if config.Assets != "" {
-		for _, page := range []string{
-			"index.html",
-			filepath.Join("measurement", "index.html"),
-			filepath.Join("sessions", "index.html"),
-			filepath.Join("controls", "index.html"),
-			filepath.Join("system", "index.html"),
-		} {
+	if config.AssetFS != nil {
+		if !checkAssetFS(config.AssetFS) {
+			return nil, errors.New("embedded dashboard build is incomplete")
+		}
+		h.files = http.FileServer(http.FS(config.AssetFS))
+	} else if config.Assets != "" {
+		for _, page := range dashboardPages {
 			info, err := os.Stat(filepath.Join(config.Assets, page))
 			if err != nil || !info.Mode().IsRegular() {
 				return nil, errors.New("dashboard build not found; run pnpm build first, or use --assets '' for API-only development")

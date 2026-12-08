@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"deltarelay/internal/dashboard"
+	"deltarelay/web"
 )
 
 func dashboardCommand(ctx context.Context, args []string, stderr io.Writer) error {
@@ -37,8 +38,12 @@ func dashboardCommand(ctx context.Context, args []string, stderr io.Writer) erro
 	if err != nil {
 		return err
 	}
-	handler, err := dashboard.New(dashboard.Config{GatewayURL: *endpoint, LocalToken: token, Assets: *assets,
-		ControlSocket: *controlSocket, OpenCodeServiceFile: *serviceFile, AuthIntegration: *authIntegration})
+	config := dashboard.Config{GatewayURL: *endpoint, LocalToken: token, Assets: *assets,
+		ControlSocket: *controlSocket, OpenCodeServiceFile: *serviceFile, AuthIntegration: *authIntegration}
+	if *assets == "" && web.Available() {
+		config.AssetFS = web.Assets()
+	}
+	handler, err := dashboard.New(config)
 	if err != nil {
 		return err
 	}

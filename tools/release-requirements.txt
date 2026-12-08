@@ -1,0 +1,5 @@
+# PyInstaller is only needed to build the self-contained release bundle.
+# Install into an isolated build environment, never a production runtime:
+#   uv venv .venv-release
+#   uv pip install --python .venv-release/bin/python --no-config -r tools/release-requirements.txt
+pyinstaller==6.22.3

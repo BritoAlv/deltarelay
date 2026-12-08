@@ -5,6 +5,7 @@
 /dist/
 /.runtime/
 /.venv/
+/.venv-release/
 node_modules/
 /web/dist/
 /web/.astro/
