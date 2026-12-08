@@ -171,3 +171,15 @@ class StopLocalTest(unittest.TestCase):
         self.assertEqual([call.args[1] for call in stop_component.call_args_list],
                          ['gateway', 'gate', 'dashboard', 'openchamber', 'desktop'])
         stop_tunnel.assert_called_once()
+
+    def test_stop_component_matches_stable_profile_token_not_release_path(self):
+        config = {
+            'local_token_file': '/profile/local.token',
+            'components': {'dashboard': {
+                'pid_file': '/profile/dashboard.pid',
+                'command': ['/release/new/bin/deltarelay-engine', 'dashboard'],
+            }},
+        }
+        with patch.object(profiles, '_stop_pid_file', return_value=True) as stop:
+            profiles._stop_component(config, 'dashboard', report=lambda _: None)
+        stop.assert_called_once_with('/profile/dashboard.pid', ['/profile/local.token'])

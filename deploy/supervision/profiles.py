@@ -272,7 +272,13 @@ def _stop_component(config, name, report):
     spec = config.get('components', {}).get(name)
     if not isinstance(spec, dict) or not spec.get('pid_file'):
         return
-    expected = spec.get('match') or spec.get('command') or spec.get('start_command')
+    # The engine path changes between releases. Use a profile-stable argument
+    # for the relay components so a stop command from the new release can still
+    # identify children launched by the previous one.
+    if name in ('dashboard', 'gate', 'gateway') and config.get('local_token_file'):
+        expected = [config['local_token_file']]
+    else:
+        expected = spec.get('match') or spec.get('command') or spec.get('start_command')
     if _stop_pid_file(spec['pid_file'], expected):
         report(f'Stopped local {name}')
 
