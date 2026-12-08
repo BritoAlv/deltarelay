@@ -321,6 +321,23 @@ class RuntimePathsTest(unittest.TestCase):
             self.assertEqual(install_cli.uninstall(bin_dir=bin_dir), target)
             self.assertFalse(target.exists() or target.is_symlink())
 
+    def test_frozen_create_config_reads_embedded_release_data_upstreams(self):
+        release = self.root / 'release'
+        executable = release / 'bin/deltarelay'
+        bundle = self.root / 'bundle'
+        bundled = bundle / 'release_data/configs/upstreams.json'
+        bundled.parent.mkdir(parents=True)
+        bundled.write_bytes(b'[]')
+        bundled.chmod(0o600)
+        path = release / 'config/deltarelay/supervisor.toml'
+        with patch.object(sys, 'frozen', True, create=True), \
+                patch.object(sys, 'executable', str(executable)), \
+                patch.object(sys, '_MEIPASS', str(bundle), create=True), \
+                patch.object(Path, 'cwd', return_value=self.root), \
+                patch.dict(os.environ, {'DELTARELAY_RELEASE_ROOT': str(release)}):
+            onboarding.create_config(release, path)
+        self.assertEqual((path.parent / 'upstreams.json').read_bytes(), b'[]')
+
     def test_missing_frozen_upstreams_raise_a_clear_error(self):
         release = self.root / 'release'
         executable = release / 'bin/deltarelay'

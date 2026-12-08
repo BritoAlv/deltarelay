@@ -79,7 +79,7 @@ only; Python is not required on the remote.
 To keep several installations side by side, switch between them with an
 explicit configuration file:
 
-    bin/deltarelay --config /path/to/supervisor.toml start
+    bin/deltarelay start --config /path/to/supervisor.toml
 """
 
 
@@ -455,6 +455,10 @@ def main(argv=None) -> int:
         return 1
 
     shutil.rmtree(staging, ignore_errors=True)
+    try:
+        (args.out / '.build').rmdir()
+    except OSError:
+        pass
     elapsed = time.monotonic() - started
     current = args.out / 'current'
     bundle = version_dir / 'bin' / 'deltarelay'

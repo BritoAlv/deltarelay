@@ -111,7 +111,8 @@ def upstreams_source(project):
                            executable.parent / 'upstreams.json'))
         embedded = getattr(sys, '_MEIPASS', None)
         if embedded:
-            candidates.append(Path(embedded) / 'configs/upstreams.json')
+            candidates.extend((Path(embedded) / 'release_data/configs/upstreams.json',
+                               Path(embedded) / 'configs/upstreams.json'))
     for candidate in candidates:
         if candidate.is_file():
             return candidate
