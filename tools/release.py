@@ -132,6 +132,20 @@ def host_dist_arch() -> str:
     raise ReleaseError(f'unsupported build host architecture: {machine}')
 
 
+def sanitize_pyinstaller_environment() -> None:
+    """Do not let a parent one-file bundle leak its temporary runtime paths."""
+    for key in list(os.environ):
+        if key.startswith('_PYI_') or key in ('_MEIPASS', '_MEIPASS2', 'PYTHONHOME', 'PYTHONPATH'):
+            os.environ.pop(key, None)
+    value = os.environ.get('LD_LIBRARY_PATH')
+    if value:
+        parts = [part for part in value.split(os.pathsep) if '_MEI' not in part]
+        if parts:
+            os.environ['LD_LIBRARY_PATH'] = os.pathsep.join(parts)
+        else:
+            os.environ.pop('LD_LIBRARY_PATH', None)
+
+
 def build_environment(**overrides) -> dict:
     env = os.environ.copy()
     env.update({key: str(value) for key, value in overrides.items()})
@@ -387,6 +401,7 @@ def parse_args(argv):
 
 
 def main(argv=None) -> int:
+    sanitize_pyinstaller_environment()
     args = parse_args(sys.argv[1:] if argv is None else argv)
     started = time.monotonic()
     timestamp = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
