@@ -15,7 +15,7 @@ import shutil
 import tempfile
 import time
 
-from config_io import write_config
+from config_io import read_config, write_config
 from remote_provider import ProviderError, private_json
 
 
@@ -362,23 +362,39 @@ def ensure_shared_history(project, config, host, report=print):
 
 
 def active_host(project, config):
+    """Prefer an explicit gateway history host over the active profile pointer."""
     from .profiles import active_profile
+    gateway = config.get('components', {}).get('gateway')
+    command = gateway.get('command') if isinstance(gateway, dict) else None
+    if isinstance(command, list):
+        index, value, _ = _flag(command, '--history-host')
+        if index is not None and value:
+            return value
     name = active_profile(project)
     return name if name else 'local'
 
 
 def configure(project, config_file, config, report=print):
-    """Apply shared history to a private supervisor config and import old data."""
+    """Apply shared history to a private supervisor config and import old data.
+
+    The file on disk stays in its portable form: placeholders and relative
+    paths are migrated as written. Resolution is only used for path operations
+    and for the config returned to the caller.
+    """
+    from . import runtime_paths
     from .config import validate
-    if not isinstance(config.get('components', {}).get('gateway'), dict):
+    config_file = Path(config_file)
+    raw = read_config(config_file)
+    if not isinstance(raw.get('components', {}).get('gateway'), dict):
         return config
-    host = active_host(project, config)
-    updated, changed = rewrite_gateway_history(config, host)
+    host = active_host(project, raw)
+    updated_raw, changed = rewrite_gateway_history(raw, host)
+    updated = runtime_paths.resolve_config(updated_raw, config_file)
     if changed:
-        _backup(Path(config_file))
+        _backup(config_file)
         validate(updated)
-        write_config(Path(config_file), updated)
-        os.chmod(Path(config_file), 0o600)
+        write_config(config_file, updated_raw)
+        os.chmod(config_file, 0o600)
         report(f'Gateway history now records host {host} in a shared local history')
     ensure_shared_history(project, updated, host, report=report)
     return updated
