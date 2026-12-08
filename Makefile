@@ -1,4 +1,4 @@
-.PHONY: build test race vet benchmark baseline-benchmark plugin-test plugin-config opencode-test recovery-test dashboard-install dashboard-build dashboard-test dashboard-browser-test install-cli uninstall-cli verify
+.PHONY: build test race vet benchmark baseline-benchmark plugin-test plugin-config opencode-test recovery-test dashboard-install dashboard-build dashboard-test dashboard-browser-test install-cli uninstall-cli release release-deps release-local verify
 
 build:
 	go build -trimpath -o bin/deltarelay ./cmd/deltarelay
@@ -48,6 +48,20 @@ install-cli:
 
 uninstall-cli:
 	uv run ./deltarelay install-cli --uninstall
+
+# Manual release: installs into .release and writes dist/deltarelay-<id>-*.tar.gz.
+# Never writes bin/ or a production checkout.
+release:
+	python3 tools/release.py
+
+# Same build without the portable tarball (keeps .release/current only).
+release-local:
+	python3 tools/release.py --skip-dist
+
+# Isolated, pinned PyInstaller environment used by tools/release.py.
+release-deps:
+	uv venv .venv-release --no-config
+	uv pip install --python .venv-release/bin/python --no-config -r tools/release-requirements.txt
 
 # Full offline matrix. Requires Go, Node, Python, and the documented pnpm
 # offline store; never uses real accounts, private profiles, or live services.

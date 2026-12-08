@@ -3,6 +3,9 @@
 /data/
 /cache/
 /dist/
+/.release/
+/.release-test/
+/.release-dist/
 /.runtime/
 /.venv/
 /.venv-release/
