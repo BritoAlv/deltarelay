@@ -50,6 +50,14 @@ The desktop launcher exposes both as **DeltaRelay Web** and
 .release/current/bin/deltarelay start  --config <profile>/supervisor.toml --no-frontend
 ```
 
+Local start/stop pairs are available without touching OpenCode or the remote
+host:
+
+```sh
+.release/current/bin/deltarelay stop-local  --config <profile>/supervisor.toml --yes
+.release/current/bin/deltarelay start-local --config <profile>/supervisor.toml
+```
+
 For the test bundle, replace `.release` with `.release-test`.
 
 A missing explicit config path is initialized on first `start`. Use separate
@@ -106,9 +114,11 @@ OpenCode session that starts it. Run the detached form from a real terminal:
 setsid -f python3 tools/cutover.py --execute >/dev/null 2>&1
 ```
 
-It writes a log and result under the release root. The production source
-configuration remains at `~/.config/deltarelay/supervisor.json` and the source
-launcher at `./deltarelay`; those are the rollback path.
+It writes a log and result under the release root. The old source configuration
+is preserved in the project at
+`.runtime/codespace-test/backups/home-config-before-release/deltarelay/supervisor.json`;
+the source launcher at `./deltarelay` is the rollback path. Nothing needs to
+remain under `~/.config/deltarelay`.
 
 The release launcher inside `bin/` clears inherited PyInstaller
 `_MEI`/`LD_LIBRARY_PATH` variables before executing the bundle. No wrapper
