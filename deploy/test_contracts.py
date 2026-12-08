@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+import config_io
 import remote_provider as contract
 from supervision.supervisor import Supervisor
 import supervision.state as supervision_state
@@ -90,7 +91,7 @@ class SharedContractTest(unittest.TestCase):
                 client.metadata['capabilities'] = list(contract.CAPABILITIES)
                 method = case['method']
                 params = {'expected_state_id': 'a' * 64} if method in ('relay.ensure', 'relay.restart') else {}
-                with patch.object(contract, 'private_json', return_value={}), \
+                with patch.object(config_io, 'read_config', return_value={}), \
                         patch.object(contract.secrets, 'token_hex', return_value='contract-provider-0001'), \
                         patch.object(contract, 'run_command', return_value=json.dumps(value).encode()):
                     if case['valid'] and 'error' not in case:
@@ -113,7 +114,7 @@ class SharedContractTest(unittest.TestCase):
                 factory = Mock(return_value=provider)
                 output = io.StringIO()
                 with patch.object(common.sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(json.dumps(value).encode()))), \
-                        patch.object(common.sys, 'stdout', output), patch.object(common, 'private_json', return_value={}) as private:
+                        patch.object(common.sys, 'stdout', output), patch.object(common, 'read_config', return_value={}) as loaded:
                     common.main(factory)
                 response = json.loads(output.getvalue())
                 self.assertEqual(response['protocol_version'], 1)
@@ -124,7 +125,7 @@ class SharedContractTest(unittest.TestCase):
                 else:
                     self.assertEqual(response['error'], {'code': case.get('error', 'invalid_request'), 'retryable': False})
                     factory.assert_not_called()
-                    private.assert_not_called()
+                    loaded.assert_not_called()
 
     def test_published_schema_fields_versions_and_limits_match_runtime_boundaries(self):
         # Extend the existing enum-parity approach, not a partial schema engine or

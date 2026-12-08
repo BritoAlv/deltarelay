@@ -26,9 +26,9 @@ class StartupScriptTest(unittest.TestCase):
         helper.write_text('import json,os,sys\nwith open(os.environ["EVENTS"], "a") as f: f.write(json.dumps(sys.argv[1:]) + "\\n")\n')
         self.environment = dict(os.environ, EVENTS=str(self.events), DISPLAY='', WAYLAND_DISPLAY='',
                                 XDG_CONFIG_HOME=str(self.root / 'config'))
-        self.config = self.root / 'config/deltarelay/supervisor.json'
+        self.config = self.root / 'config/deltarelay/supervisor.toml'
         self.config.parent.mkdir(parents=True)
-        self.config.write_text('{}')
+        self.config.write_text('version = 1\n')
 
     def startup(self, *args):
         return subprocess.run(['bash', str(self.root / 'startup.sh'), *args],

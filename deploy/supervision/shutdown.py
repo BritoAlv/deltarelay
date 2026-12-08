@@ -4,7 +4,8 @@ from pathlib import Path
 import secrets
 import time
 
-from remote_provider import ProviderError, private_json
+from config_io import read_config
+from remote_provider import ProviderError
 
 from .config import validate
 from .control import control_request
@@ -13,7 +14,7 @@ from .system_api import SYSTEM_VERSION
 
 def shutdown(config_file, *, remote_only=False, timeout=420, report=print):
     try:
-        config = private_json(Path(config_file))
+        config = read_config(Path(config_file))
         validate(config)
     except (OSError, ValueError, ProviderError) as error:
         # No supervisor request was sent if private configuration is unusable.

@@ -352,8 +352,9 @@ class ExecutableProvider:
         validate_params(method, params)
         if method not in REQUIRED and method not in self.metadata['capabilities']:
             raise ProviderError('unsupported_operation')
+        from config_io import read_config
         try:
-            private_json(self.config_file)
+            read_config(self.config_file)
         except (OSError, ValueError, RecursionError):
             raise ProviderError('configuration_error') from None
         request = {'protocol_version': VERSION, 'id': secrets.token_hex(16), 'method': method,

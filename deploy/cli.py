@@ -38,7 +38,7 @@ class Console:
 
 
 def default_config():
-    return Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'deltarelay/supervisor.json'
+    return Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'deltarelay/supervisor.toml'
 
 
 def bounded_timeout(value):
@@ -57,14 +57,14 @@ def main(argv=None):
     commands = parser.add_subparsers(dest='command', required=True)
     launch = commands.add_parser('start', help='start/reuse the persistent supervisor and dashboard',
                                  description='Start local controls before remote recovery. Nothing is downloaded.')
-    launch.add_argument('--config', type=Path, help='private supervisor JSON (defaults to XDG configuration)')
+    launch.add_argument('--config', type=Path, help='private supervisor configuration, TOML or JSON (defaults to XDG configuration)')
     launch.add_argument('--no-desktop', '--no-frontend', dest='no_desktop', action='store_true',
                         help='skip the initial OpenCode and managed frontend launch')
     launch.add_argument('--no-dashboard', action='store_true', help='skip a new dashboard launch; leave existing services running')
     launch.add_argument('--color', choices=('auto', 'always', 'never'), default='auto',
                         help='terminal styling (auto respects NO_COLOR and redirected output)')
     stop = commands.add_parser('stop', help='stop the system and confirm remote shutdown; keep local controls available')
-    stop.add_argument('--config', type=Path, help='private supervisor JSON (defaults to XDG configuration)')
+    stop.add_argument('--config', type=Path, help='private supervisor configuration, TOML or JSON (defaults to XDG configuration)')
     stop.add_argument('--remote-only', action='store_true', help='stop only the remote host and its local tunnel')
     stop.add_argument('--yes', action='store_true', help='confirm shutdown without an interactive prompt')
     stop.add_argument('--timeout', type=bounded_timeout, metavar='SECONDS', default=420,
@@ -73,7 +73,7 @@ def main(argv=None):
     use = commands.add_parser('use', help='select a private remote-host profile and restart local services',
                               description='Switch the active per-host profile without editing the supervisor configuration.')
     use.add_argument('profile', nargs='?', help='private remote computer profile name')
-    use.add_argument('--config', type=Path, help='private supervisor JSON (defaults to XDG configuration)')
+    use.add_argument('--config', type=Path, help='private supervisor configuration, TOML or JSON (defaults to XDG configuration)')
     use.add_argument('--list', action='store_true', help='list profiles without switching')
     use.add_argument('--no-start', action='store_true', help='update the active pointer without restarting services')
     use.add_argument('--no-dashboard', action='store_true', help='skip launching the dashboard when switching profiles')

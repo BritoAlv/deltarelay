@@ -4,8 +4,9 @@ import json
 from pathlib import Path
 import sys
 
+from config_io import read_config
 from remote_provider import (ERROR_CODES, MAX_BYTES, RETRYABLE, VERSION, ProviderError,
-                             private_json, run_command, strict_json, validate_params, validate_result)
+                             run_command, strict_json, validate_params, validate_result)
 
 
 def provider_command(*args, **kwargs):
@@ -31,7 +32,7 @@ def main(factory):
             raise ProviderError('invalid_request')
         method, params = request['method'], request['params']
         validate_params(method, params)
-        provider = factory(private_json(Path(request['config_file'])))
+        provider = factory(read_config(Path(request['config_file'])))
         result = validate_result(method, provider.call(method, params))
         response = {'result': result}
     except ProviderError as error:

@@ -14,10 +14,10 @@ import sys
 import tarfile
 import tempfile
 
+from config_io import read_config, write_config
 from remote_provider import ProviderError, private_json, run_command
 from providers.ssh import SSHProvider
 from .history import CAPTURES_NAME, STATS_NAME
-from .state import save_json
 
 
 def private_directory(path):
@@ -115,7 +115,7 @@ def create_config(project, path):
             },
         },
     }
-    create_file(path, json.dumps(config).encode())
+    write_config(path, config, exclusive=True)
 
 
 def validate_request(value):
@@ -245,10 +245,10 @@ class RemoteSetup:
                                start_command=arguments, restart_command=[*arguments, '--restart'])
         provider_file = self.directory / 'setup-provider.json'
         if provider_file.exists() or provider_file.is_symlink():
-            if private_json(provider_file) != provider_config:
+            if read_config(provider_file) != provider_config:
                 raise ProviderError('setup_configuration_changed')
         else:
-            create_file(provider_file, json.dumps(provider_config).encode())
+            write_config(provider_file, provider_config)
         pin = Path(self.config['relay_state_file'])
         if pin.exists() or pin.is_symlink():
             if private_json(pin) != expected:
@@ -259,8 +259,8 @@ class RemoteSetup:
         updated['remote'] = {'command': [sys.executable, '-B', str(project / 'deploy/providers/ssh.py')],
                              'config_file': str(provider_file)}
         config_file = Path(self.config['setup']['config_file'])
-        if private_json(config_file) not in (self.config, updated):
+        if read_config(config_file) not in (self.config, updated):
             raise ProviderError('setup_configuration_changed')
-        save_json(config_file, updated)
+        write_config(config_file, updated)
         self.journal.write('event', 'Remote installation verified; credentials, identity pin, and provider configuration saved', component='setup')
         return updated['remote']

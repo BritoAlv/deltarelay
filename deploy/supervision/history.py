@@ -15,9 +15,8 @@ import shutil
 import tempfile
 import time
 
+from config_io import write_config
 from remote_provider import ProviderError, private_json
-
-from .state import save_json
 
 
 STATS_NAME = 'dashboard-stats.json'
@@ -378,7 +377,7 @@ def configure(project, config_file, config, report=print):
     if changed:
         _backup(Path(config_file))
         validate(updated)
-        save_json(Path(config_file), updated)
+        write_config(Path(config_file), updated)
         os.chmod(Path(config_file), 0o600)
         report(f'Gateway history now records host {host} in a shared local history')
     ensure_shared_history(project, updated, host, report=report)

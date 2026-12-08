@@ -6,7 +6,8 @@ import subprocess
 import sys
 import time
 
-from remote_provider import ProviderError as ControlError, environment, private_json
+from config_io import read_config
+from remote_provider import ProviderError as ControlError, environment
 from .build import prepare_build
 from .history import configure as configure_history
 
@@ -18,7 +19,7 @@ from .system_api import SYSTEM_VERSION
 def start(project, config_file, no_dashboard=False, no_desktop=False, report=None):
     emit = report or print
     config_file = config_file.resolve(strict=True)
-    config = private_json(config_file)
+    config = read_config(config_file)
     validate(config)
     profile = Path(config['profile'])
     directory = profile / 'control'

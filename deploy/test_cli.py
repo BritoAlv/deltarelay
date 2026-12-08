@@ -27,7 +27,7 @@ class CLITest(unittest.TestCase):
             code, output, errors = self.invoke('start', '--no-desktop', '--no-dashboard')
         self.assertEqual(code, 0, errors)
         project = Path(__file__).resolve().parents[1]
-        config = Path('/private/settings/deltarelay/supervisor.json')
+        config = Path('/private/settings/deltarelay/supervisor.toml')
         create.assert_called_once_with(project, config)
         self.assertEqual(start.call_args.args, (project, config, True, True))
         self.assertIn('Ready', output)

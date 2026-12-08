@@ -12,6 +12,7 @@ import stat
 from threading import Event
 import time
 
+from config_io import read_config
 from remote_provider import ExecutableProvider, ProviderError, private_json
 
 from .process import matches, process
@@ -70,7 +71,7 @@ def resolve_profile(project, name):
     path = root / name
     private_directory(path)
     try:
-        provider = private_json(path / 'provider.json')
+        provider = read_config(path / 'provider.json')
     except ProviderError:
         raise
     except (OSError, ValueError):
@@ -347,7 +348,7 @@ def switch_profile(project, name, config_path, *, restart=True, no_dashboard=Fal
     info = resolve_profile(project, name)
     config_path = Path(config_path)
     try:
-        config = private_json(config_path)
+        config = read_config(config_path)
         from .config import validate
         validate(config)
     except ProviderError:

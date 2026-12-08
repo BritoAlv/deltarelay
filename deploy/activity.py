@@ -57,10 +57,10 @@ class Redactor:
                 self._collect(item)
 
     def _read(self, path, json_file=False):
+        from config_io import read_config
         try:
-            from remote_provider import private_json
             if json_file:
-                self._collect(private_json(Path(path), 65536))
+                self._collect(read_config(Path(path), 65536))
             else:
                 fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
                 with os.fdopen(fd, 'r') as file:

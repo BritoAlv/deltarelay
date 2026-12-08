@@ -301,7 +301,7 @@ class ShutdownTest(unittest.TestCase):
             completed['topology']['run']['request_id'] = body['request_id']
             return 202, {'accepted': True}
 
-        with patch('supervision.shutdown.private_json', return_value={'profile': str(self.root)}), \
+        with patch('supervision.shutdown.read_config', return_value={'profile': str(self.root)}), \
                 patch('supervision.shutdown.validate'), \
                 patch('supervision.shutdown.control_request', side_effect=control):
             result = shutdown(self.root / 'config.json', report=lambda _: None)
@@ -334,7 +334,7 @@ class ShutdownTest(unittest.TestCase):
                 completed['topology']['run']['request_id'] = body['request_id']
             return response
 
-        with patch('supervision.shutdown.private_json', return_value={'profile': str(self.root)}), \
+        with patch('supervision.shutdown.read_config', return_value={'profile': str(self.root)}), \
                 patch('supervision.shutdown.validate'), \
                 patch('supervision.shutdown.control_request', side_effect=control), \
                 patch('supervision.shutdown.time.sleep'):
@@ -344,12 +344,12 @@ class ShutdownTest(unittest.TestCase):
         self.assertEqual(len(set(accepted)), 1, 'lost response must not create a second shutdown request')
 
     def test_script_refuses_a_missing_supervisor_and_unsupported_remote_power(self):
-        with patch('supervision.shutdown.private_json', return_value={'profile': str(self.root)}), \
+        with patch('supervision.shutdown.read_config', return_value={'profile': str(self.root)}), \
                 patch('supervision.shutdown.validate'), \
                 patch('supervision.shutdown.control_request', return_value=(None, None)):
             with self.assertRaisesRegex(ProviderError, '^supervisor_unavailable$'):
                 shutdown(self.root / 'config.json', report=lambda _: None)
-        with patch('supervision.shutdown.private_json', return_value={'profile': str(self.root)}), \
+        with patch('supervision.shutdown.read_config', return_value={'profile': str(self.root)}), \
                 patch('supervision.shutdown.validate'), \
                 patch('supervision.shutdown.control_request', return_value=(200, {'remote': {'capabilities': []}})):
             with self.assertRaisesRegex(ProviderError, '^unsupported_operation$'):
@@ -365,7 +365,7 @@ class ShutdownTest(unittest.TestCase):
                                 'run': {'request_id': '', 'target': 'all', 'action': 'stop', 'status': 'completed'}}}),
         ]
         completed = responses[-1][1]
-        with patch('supervision.shutdown.private_json', return_value={'profile': str(self.root)}), \
+        with patch('supervision.shutdown.read_config', return_value={'profile': str(self.root)}), \
                 patch('supervision.shutdown.validate'), \
                 patch('supervision.shutdown.control_request', side_effect=lambda *args, **kwargs:
                       responses.pop(0) if len(responses) > 1 else (200, completed)), \

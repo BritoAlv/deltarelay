@@ -20,6 +20,7 @@ import traceback
 import urllib.request
 
 from recover_relay import NoRedirect
+from config_io import read_config
 from remote_provider import (PERMANENT, RETRYABLE, ExecutableProvider, ProviderError as ControlError,
                              private_json, run_command)
 from activity import ActivityJournal, operation_id
@@ -793,7 +794,7 @@ class Supervisor:
         path = getattr(self, 'config_file', None)
         if not path or not path.exists():
             return False
-        changed = private_json(path)
+        changed = read_config(path)
         validate(changed)
         if (changed.get('profile') != self.config.get('profile') or
                 changed.get('remote') != self.config.get('remote')):

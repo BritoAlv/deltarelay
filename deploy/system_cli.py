@@ -9,6 +9,7 @@ import sys
 import time
 import unicodedata
 
+from config_io import read_config
 from remote_provider import ProviderError, private_json
 from supervision.config import validate
 from supervision.control import control_request
@@ -46,7 +47,7 @@ def add_commands(commands, bounded_timeout):
     }
     for name in COMMANDS:
         parser = commands.add_parser(name, help=labels[name])
-        parser.add_argument('--config', type=Path, help='private supervisor JSON (defaults to XDG configuration)')
+        parser.add_argument('--config', type=Path, help='private supervisor configuration, TOML or JSON (defaults to XDG configuration)')
         parser.add_argument('--color', choices=('auto', 'always', 'never'), default='auto')
         parser.add_argument('--json', action='store_true', help='write the API response as JSON')
         if name in ('status', 'health'):
@@ -79,7 +80,7 @@ def add_commands(commands, bounded_timeout):
 class SystemClient:
     def __init__(self, path):
         try:
-            config = private_json(path)
+            config = read_config(path)
             validate(config)
         except (OSError, ValueError, ProviderError) as error:
             raise ProviderError('configuration_error') from error

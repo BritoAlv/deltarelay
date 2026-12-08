@@ -7,7 +7,8 @@ from pathlib import Path
 import sys
 import threading
 
-from remote_provider import ExecutableProvider, ProviderError, private_json
+from config_io import read_config
+from remote_provider import ExecutableProvider, ProviderError
 
 
 def check(config):
@@ -21,10 +22,10 @@ def check(config):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--config', required=True, type=Path, help='private supervisor JSON containing remote and relay_url')
+    parser.add_argument('--config', required=True, type=Path, help='private supervisor TOML or JSON containing remote and relay_url')
     args = parser.parse_args()
     try:
-        print(json.dumps(check(private_json(args.config))))
+        print(json.dumps(check(read_config(args.config))))
         return 0
     except ProviderError as error:
         print('Provider check failed: ' + str(error), file=sys.stderr)

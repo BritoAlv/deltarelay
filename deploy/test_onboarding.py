@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 import install_relay
 import recover_relay
+from config_io import read_config, write_config
 from providers.ssh import SSHProvider
 from remote_provider import ProviderError, private_json
 from supervision import onboarding
@@ -46,12 +47,12 @@ class SetupTest(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
-        self.path = self.root / 'config/supervisor.json'
+        self.path = self.root / 'config/supervisor.toml'
         environment = patch.dict(os.environ, {'XDG_STATE_HOME': str(self.root / 'state')})
         environment.start()
         self.addCleanup(environment.stop)
         onboarding.create_config(PROJECT, self.path)
-        self.config = private_json(self.path)
+        self.config = read_config(self.path)
 
     def supervisor(self):
         subject = Supervisor(self.config)
@@ -138,7 +139,7 @@ class SetupTest(unittest.TestCase):
         with tarfile.open(fileobj=io.BytesIO(transfer[1]['input'])) as payload:
             self.assertEqual(payload.extractfile('relay.token').read().decode().strip(), token)
             self.assertEqual(set(payload.getnames()), {'relay.token', 'deltarelay', 'upstreams.json', 'recover_relay.py'})
-        configured = private_json(self.path)
+        configured = read_config(self.path)
         expected = private_json(self.subject.setup.pending)['state_id']
         self.assertEqual(private_json(Path(self.config['relay_state_file'])), expected)
         self.assertEqual(configured['remote'], remote)
@@ -162,7 +163,7 @@ class SetupTest(unittest.TestCase):
                 self.assertRaisesRegex(ProviderError, '^invalid_setup_response$'):
             self.subject.setup.install(onboarding.validate_request(REQUEST))
         self.assertFalse(Path(self.config['relay_state_file']).exists())
-        self.assertNotIn('remote', private_json(self.path))
+        self.assertNotIn('remote', read_config(self.path))
 
     def test_setup_uses_configured_ssh_port_without_provider_credentials(self):
         self.subject = self.supervisor()
@@ -179,7 +180,7 @@ class SetupTest(unittest.TestCase):
         provider = private_json(Path(remote['config_file']))
         self.assertEqual(provider['host'], REQUEST['target'])
         self.assertEqual(provider['ssh_options'], ['-p', '2222'])
-        self.assertEqual(private_json(self.path)['remote'], remote)
+        self.assertEqual(read_config(self.path)['remote'], remote)
 
     def test_preflight_failures_allow_correction_but_uncertain_transfer_locks_destination(self):
         self.subject = self.supervisor()
@@ -216,12 +217,12 @@ class SetupTest(unittest.TestCase):
     def test_user_configuration_edits_during_setup_are_preserved(self):
         self.subject = self.supervisor()
         edited = {**self.config, 'internet_check_url': 'https://example.org/'}
-        self.path.write_text(json.dumps(edited))
+        write_config(self.path, edited)
         with patch.object(onboarding.shutil, 'which', return_value='/usr/bin/go'), \
                 patch.object(onboarding, 'run_command', side_effect=self.fake_runner([])), \
                 self.assertRaisesRegex(ProviderError, '^setup_configuration_changed$'):
             self.subject.setup.install(onboarding.validate_request(REQUEST))
-        self.assertEqual(private_json(self.path), edited)
+        self.assertEqual(read_config(self.path), edited)
 
     def test_existing_pins_and_unsafe_token_files_are_not_replaced(self):
         subject = self.supervisor()
