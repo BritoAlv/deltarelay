@@ -7,6 +7,7 @@ from pathlib import Path
 import socket
 import shlex
 import subprocess
+import sys
 import tarfile
 import tempfile
 import threading
@@ -107,21 +108,28 @@ class SetupTest(unittest.TestCase):
         self.assertTrue(subject.operation.acquire(blocking=False))
         subject.operation.release()
 
-    def fake_runner(self, calls, fail=None, assigned_port=ASSIGNED_PORT):
+    def fake_runner(self, calls, fail=None, assigned_port=ASSIGNED_PORT, machine='aarch64'):
         def run(command, **kwargs):
             calls.append((command, kwargs))
+            remote = command[-1]
+            if shlex.split(remote) == ['uname', '-s', '-m']:
+                if fail == 'preflight':
+                    raise ProviderError('command_failed')
+                return f'Linux {machine}\n'.encode()
             if '-C' in command:
                 Path(command[command.index('-o') + 1]).write_bytes(b'fixture-linux-binary')
                 return b''
-            if shlex.split(command[-1])[-1] == '--check':
-                if fail == 'preflight':
-                    raise ProviderError('command_failed')
-                return b'{"system":"Linux","machine":"aarch64"}'
+            if remote.startswith('cat > '):
+                if fail == 'upload':
+                    raise ProviderError('command_timeout')
+                return b''
+            if remote.startswith('rm -f '):
+                return b''
             if fail == 'transfer':
                 raise ProviderError('command_timeout')
             pending = private_json(self.subject.setup.pending)
             result = {'state_id': pending['state_id'], 'root': '/remote/private/relay'}
-            if '--auto-port' in shlex.split(command[-1]):
+            if '--auto-port' in shlex.split(remote):
                 result['remote_port'] = assigned_port
             return json.dumps(result).encode()
         return run
@@ -132,35 +140,103 @@ class SetupTest(unittest.TestCase):
         with patch.object(onboarding, 'run_command', side_effect=self.fake_runner(calls)), \
                 patch.object(onboarding.shutil, 'which', return_value='/usr/bin/go'):
             remote = self.subject.setup.install(onboarding.validate_request(REQUEST))
-        self.assertEqual(len(calls), 3)
-        preflight, build, transfer = calls
+        self.assertEqual(len(calls), 7)
+        preflight, *rest = calls
+        builds, upload, transfer, cleanup = rest[:3], rest[3], rest[4], rest[5]
+        self.assertEqual(shlex.split(preflight[0][-1]), ['uname', '-s', '-m'])
         self.assertIn('StrictHostKeyChecking=yes', preflight[0])
         self.assertIn('BatchMode=yes', preflight[0])
-        self.assertEqual(build[1]['env']['GOARCH'], 'arm64')
-        self.assertEqual(build[1]['env']['GOPROXY'], 'off')
+        self.assertEqual([Path(call[0][call[0].index('-o') + 1]).name for call in builds],
+                         ['deltarelay', 'deltarelay-install', 'deltarelay-recover'])
+        for build in builds:
+            self.assertEqual(build[1]['env']['GOOS'], 'linux')
+            self.assertEqual(build[1]['env']['GOARCH'], 'arm64')
+            self.assertEqual(build[1]['env']['GOPROXY'], 'off')
+        self.assertTrue(upload[0][-1].startswith('cat > /tmp/.deltarelay-install-'))
+        self.assertIn('chmod 700', upload[0][-1])
+        self.assertEqual(upload[1]['input'], b'fixture-linux-binary')
+        installer = shlex.split(upload[0][-1].split(' && ', 1)[0])[-1]
+        self.assertEqual(shlex.split(transfer[0][-1])[0], installer)
+        self.assertIn(installer, cleanup[0][-1])
+        self.assertTrue(cleanup[0][-1].startswith('rm -f -- '))
         token = Path(self.config['relay_token_file']).read_text().strip()
         self.assertNotIn(token, json.dumps([call[0] for call in calls]))
         self.assertTrue(token in self.subject.journal.redact.secrets)
+        gateway = self.config['components']['gateway']['command']
+        upstreams = Path(gateway[gateway.index('--upstreams') + 1]).read_bytes()
         with tarfile.open(fileobj=io.BytesIO(transfer[1]['input'])) as payload:
+            members = {entry.name: entry for entry in payload.getmembers()}
+            self.assertEqual(list(members), ['deltarelay', 'deltarelay-recover', 'relay.token', 'upstreams.json'])
+            self.assertEqual(members['deltarelay'].mode, 0o700)
+            self.assertEqual(members['deltarelay-recover'].mode, 0o700)
+            self.assertEqual(members['relay.token'].mode, 0o600)
+            self.assertEqual(members['upstreams.json'].mode, 0o600)
             self.assertEqual(payload.extractfile('relay.token').read().decode().strip(), token)
-            self.assertEqual(set(payload.getnames()), {'relay.token', 'deltarelay', 'upstreams.json', 'recover_relay.py'})
+            self.assertEqual(payload.extractfile('upstreams.json').read(), upstreams)
+            self.assertEqual(payload.extractfile('deltarelay').read(), b'fixture-linux-binary')
+            self.assertEqual(payload.extractfile('deltarelay-recover').read(), b'fixture-linux-binary')
         configured = read_config(self.path)
         expected = private_json(self.subject.setup.pending)['state_id']
         self.assertEqual(private_json(Path(self.config['relay_state_file'])), expected)
         self.assertEqual(configured['remote'], remote)
-        provider = private_json(Path(remote['config_file']))
+        self.assertEqual(Path(remote['config_file']).name, 'setup-provider.toml')
+        provider = read_config(Path(remote['config_file']))
         self.assertEqual(provider['relay_state_file'], '/remote/private/relay/cache/mailbox/identity.json')
         self.assertEqual(provider['remote_port'], ASSIGNED_PORT)
-        for key in ('start_command', 'restart_command'):
-            command = provider[key]
-            self.assertEqual(command[command.index('--port') + 1], str(ASSIGNED_PORT))
-            self.assertIn('--auto-port', command)
+        start = ['/remote/private/relay/deltarelay-recover', '--root', '/remote/private/relay',
+                 '--expected-state-id', expected, '--port', str(ASSIGNED_PORT), '--auto-port']
+        self.assertEqual(provider['start_command'], start)
+        self.assertEqual(provider['restart_command'], [*start, '--restart'])
+        for command in (provider['start_command'], provider['restart_command']):
+            self.assertNotIn('python3', command)
+            self.assertFalse(any('recover_relay.py' in argument for argument in command))
         tunnel = SSHProvider(provider).call('connection')['tunnel']
         self.assertIn(f'127.0.0.1:8787:127.0.0.1:{ASSIGNED_PORT}', tunnel['command'])
-        self.assertIn('--restart', provider['restart_command'])
         self.assertEqual(remote['command'], ['@provider-ssh'])
         self.assertTrue(Path(remote['config_file']).is_file())
         self.assertNotIn(token, json.dumps(self.subject.setup_status()))
+
+    def test_frozen_setup_uses_embedded_linux_tools_without_go(self):
+        self.subject = self.supervisor()
+        bundle = self.root / 'bundle'
+        embedded = bundle / 'release_data/remote'
+        embedded.mkdir(parents=True)
+        binaries = {name: f'embedded-{name}'.encode()
+                    for name in ('deltarelay', 'deltarelay-install', 'deltarelay-recover')}
+        for name, data in binaries.items():
+            (embedded / f'{name}-linux-amd64').write_bytes(data)
+        calls = []
+        with patch.object(sys, 'frozen', True, create=True), \
+                patch.object(sys, '_MEIPASS', str(bundle), create=True), \
+                patch.object(onboarding.shutil, 'which', return_value=None), \
+                patch.object(onboarding, 'run_command',
+                             side_effect=self.fake_runner(calls, machine='x86_64')):
+            remote = self.subject.setup.install(onboarding.validate_request(REQUEST))
+        self.assertEqual(len(calls), 4)
+        preflight, upload, transfer, cleanup = calls
+        self.assertIn('uname -s -m', preflight[0][-1])
+        self.assertEqual(upload[1]['input'], binaries['deltarelay-install'])
+        self.assertEqual(shlex.split(transfer[0][-1])[0], shlex.split(upload[0][-1].split(' && ')[0])[-1])
+        self.assertTrue(cleanup[0][-1].startswith('rm -f -- '))
+        provider = read_config(Path(remote['config_file']))
+        self.assertEqual(provider['start_command'][0], '/remote/private/relay/deltarelay-recover')
+
+    def test_source_setup_requires_go_when_binaries_are_not_embedded(self):
+        self.subject = self.supervisor()
+        calls = []
+        with patch.object(onboarding.shutil, 'which', return_value=None), \
+                patch.object(onboarding, 'run_command', side_effect=self.fake_runner(calls)), \
+                self.assertRaisesRegex(ProviderError, '^setup_go_required$'):
+            self.subject.setup.install(onboarding.validate_request(REQUEST))
+        self.assertEqual([call[0][-1] for call in calls], ['uname -s -m'])
+        self.assertFalse(self.subject.setup.pending.exists())
+
+    def test_upstreams_path_prefers_the_gateway_flag_and_falls_back_to_config_directory(self):
+        config = {'setup': {'config_file': '/config/supervisor.toml'},
+                  'components': {'gateway': {'command': ['@engine', 'gateway', '--upstreams', '/catalog.json']}}}
+        self.assertEqual(onboarding.gateway_upstreams(config), Path('/catalog.json'))
+        config['components'] = {}
+        self.assertEqual(onboarding.gateway_upstreams(config), Path('/config/upstreams.json'))
 
     def test_setup_keeps_the_portable_file_and_resolves_the_running_provider(self):
         self.subject = self.supervisor()
@@ -193,10 +269,12 @@ class SetupTest(unittest.TestCase):
                 patch.object(onboarding.shutil, 'which', side_effect=which), \
                 patch.object(onboarding, 'run_command', side_effect=self.fake_runner(calls)):
             remote = self.subject.setup.install(onboarding.validate_request({**REQUEST, 'ssh_port': 2222}))
-        self.assertEqual([command[0] for command, _ in calls], ['/usr/bin/ssh', '/usr/bin/go', '/usr/bin/ssh'])
+        self.assertEqual([command[0] for command, _ in calls],
+                         ['/usr/bin/ssh', '/usr/bin/go', '/usr/bin/go', '/usr/bin/go',
+                          '/usr/bin/ssh', '/usr/bin/ssh', '/usr/bin/ssh'])
         self.assertNotIn('pass_env', remote)
         self.assertEqual(remote['command'], ['@provider-ssh'])
-        provider = private_json(Path(remote['config_file']))
+        provider = read_config(Path(remote['config_file']))
         self.assertEqual(provider['host'], REQUEST['target'])
         self.assertEqual(provider['ssh_options'], ['-p', '2222'])
         self.assertEqual(read_config(self.path)['remote'], remote)
@@ -204,7 +282,7 @@ class SetupTest(unittest.TestCase):
     def test_preflight_failures_allow_correction_but_uncertain_transfer_locks_destination(self):
         self.subject = self.supervisor()
         request = onboarding.validate_request(REQUEST)
-        for fail, locked in [('preflight', False), ('transfer', True)]:
+        for fail, locked in [('preflight', False), ('upload', True), ('transfer', True)]:
             with self.subTest(fail=fail), patch.object(onboarding.shutil, 'which', return_value='/usr/bin/go'), \
                     patch.object(onboarding, 'run_command', side_effect=self.fake_runner([], fail)), self.assertRaises(ProviderError):
                 self.subject.setup.install(request)
