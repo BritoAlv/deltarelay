@@ -268,13 +268,13 @@ def _stop_pid_file(path, expected=None, timeout=8):
     return True
 
 
-def _stop_gateway(config, report):
-    spec = config.get('components', {}).get('gateway', {})
-    if not spec.get('pid_file'):
+def _stop_component(config, name, report):
+    spec = config.get('components', {}).get(name)
+    if not isinstance(spec, dict) or not spec.get('pid_file'):
         return
-    expected = spec.get('match') or spec.get('command')
+    expected = spec.get('match') or spec.get('command') or spec.get('start_command')
     if _stop_pid_file(spec['pid_file'], expected):
-        report('Stopped local gateway')
+        report(f'Stopped local {name}')
 
 
 def _stop_tunnel(config, report):
@@ -291,22 +291,26 @@ def _stop_tunnel(config, report):
 
 
 def stop_local(config, config_path, report=print):
-    """Stop the supervisor and its relay-local children, never the remote host."""
+    """Stop the supervisor and its local services, never the remote host or OpenCode."""
     socket_path = Path(config['profile']) / 'control/supervisor.sock'
     status, _ = _control(socket_path, 'GET', '/status')
     supervisor = find_supervisor(config_path)
+    components = config.get('components', {})
+    names = ['tunnel'] + [name for name in ('openchamber', 'desktop', 'gate', 'gateway', 'dashboard')
+                          if name in components]
     if status == 200:
-        for name in ('tunnel', 'gateway'):
+        for name in names:
             try:
                 _action(socket_path, name, 'stop', confirmed=True)
             except ProviderError as error:
                 if str(error) not in SKIP_STOP:
                     raise
-        _wait_components_stopped(socket_path, ('tunnel', 'gateway'))
+        _wait_components_stopped(socket_path, tuple(names))
     if supervisor:
         _terminate(supervisor)
         report('Stopped local supervisor')
-    _stop_gateway(config, report)
+    for name in ('gateway', 'gate', 'dashboard', 'openchamber', 'desktop'):
+        _stop_component(config, name, report)
     _stop_tunnel(config, report)
 
 

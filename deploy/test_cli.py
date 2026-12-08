@@ -109,6 +109,22 @@ class CLITest(unittest.TestCase):
         self.assertIn('* beta', output)
         switch.assert_not_called()
 
+    @patch.object(cli, 'stop_local')
+    def test_stop_local_stops_with_confirmation(self, stop):
+        with patch.object(cli.runtime_paths, 'load_runtime_config', return_value={'profile': '/tmp/profile'}):
+            code, output, errors = self.invoke('stop-local', '--config', '/private/host.json', '--yes')
+        self.assertEqual(code, 0, errors)
+        self.assertEqual(stop.call_args.args[:2], ({'profile': '/tmp/profile'}, Path('/private/host.json')))
+        self.assertIn('remote host and OpenCode left running', output)
+
+    @patch.object(cli, 'stop_local')
+    @patch.object(cli.sys.stdin, 'isatty', return_value=False)
+    def test_stop_local_requires_confirmation_for_noninteractive_use(self, tty, stop):
+        code, _, errors = self.invoke('stop-local', '--config', '/private/host.json')
+        self.assertEqual(code, 2)
+        self.assertIn('Pass --yes', errors)
+        stop.assert_not_called()
+
     @patch.object(cli, 'shutdown')
     @patch.object(cli.sys.stdin, 'isatty', return_value=False)
     def test_stop_requires_confirmation_for_noninteractive_use(self, tty, stop):

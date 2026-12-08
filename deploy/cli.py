@@ -11,7 +11,7 @@ from remote_provider import ProviderError
 from supervision import runtime_paths
 from supervision.launcher import start
 from supervision.onboarding import create_config
-from supervision.profiles import active_profile, list_profiles, switch_profile
+from supervision.profiles import active_profile, list_profiles, stop_local, switch_profile
 from supervision.shutdown import shutdown
 
 
@@ -78,6 +78,13 @@ def main(argv=None):
     stop.add_argument('--timeout', type=bounded_timeout, metavar='SECONDS', default=420,
                       help='maximum wait for confirmed shutdown (1–600 seconds; default 420)')
     stop.add_argument('--color', choices=('auto', 'always', 'never'), default='auto')
+    local_stop = commands.add_parser(
+        'stop-local',
+        help='stop local supervisor and managed local services; keep remote host and OpenCode running')
+    local_stop.add_argument('--config', type=Path,
+                            help='private supervisor configuration, TOML or JSON (defaults to XDG configuration)')
+    local_stop.add_argument('--yes', action='store_true', help='stop without an interactive prompt')
+    local_stop.add_argument('--color', choices=('auto', 'always', 'never'), default='auto')
     use = commands.add_parser('use', help='select a private remote-host profile and restart local services',
                               description='Switch the active per-host profile without editing the supervisor configuration.')
     use.add_argument('profile', nargs='?', help='private remote computer profile name')
@@ -108,6 +115,37 @@ def main(argv=None):
     console.heading()
     if args.command == 'use':
         return use_profile(project, args, console, errors)
+    if args.command == 'stop-local':
+        if not args.yes:
+            if not sys.stdin.isatty():
+                errors.write('Local stop requires confirmation. Pass --yes when running from a script.', '33')
+                return 2
+            try:
+                answer = input('Stop local DeltaRelay services? The remote host and OpenCode service will stay running. [y/N] ')
+            except EOFError:
+                errors.write('Local stop not confirmed; no services were changed.', '33')
+                return 2
+            except KeyboardInterrupt:
+                errors.write('Local stop cancelled; no services were changed.', '33')
+                return 130
+            if answer.strip().lower() not in ('y', 'yes'):
+                console.report('Local stop cancelled; no services were changed')
+                return 0
+        try:
+            config_file = args.config or default_config()
+            config = runtime_paths.load_runtime_config(config_file)
+            stop_local(config, config_file, report=console.report)
+        except KeyboardInterrupt:
+            errors.write('Local stop interrupted; some local services may still be running.', '33')
+            return 130
+        except ProviderError as error:
+            errors.write(f'Local stop failed ({error}). Check the configuration and local supervisor state.', '1;31')
+            return 1
+        except Exception:
+            errors.write('Local stop failed. Check the configuration and local supervisor state.', '1;31')
+            return 1
+        console.write('Local DeltaRelay services stopped; remote host and OpenCode left running.', '1;32')
+        return 0
     if args.command == 'stop':
         if not args.yes:
             if not sys.stdin.isatty():

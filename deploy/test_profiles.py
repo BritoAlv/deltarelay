@@ -147,3 +147,27 @@ class ProfileLayoutTest(unittest.TestCase):
             provider.return_value.prepare.return_value = {'tunnel': {'command': command}}
             profiles._stop_tunnel(config, report=lambda _: None)
             stop.assert_called_once_with(pid_file, command)
+
+
+class StopLocalTest(unittest.TestCase):
+    def test_stop_local_stops_managed_components_but_not_opencode(self):
+        config = {
+            'profile': '/tmp/profile',
+            'remote': {'command': ['/bin/true'], 'config_file': '/tmp/provider.toml'},
+            'components': {
+                'dashboard': {}, 'gate': {}, 'gateway': {},
+                'openchamber': {}, 'desktop': {}, 'opencode': {},
+            },
+        }
+        with patch.object(profiles, '_control', return_value=(200, {})), \
+                patch.object(profiles, 'find_supervisor', return_value=None), \
+                patch.object(profiles, '_action') as action, \
+                patch.object(profiles, '_wait_components_stopped'), \
+                patch.object(profiles, '_stop_component') as stop_component, \
+                patch.object(profiles, '_stop_tunnel') as stop_tunnel:
+            profiles.stop_local(config, '/tmp/supervisor.toml')
+        self.assertEqual([call.args[1] for call in action.call_args_list],
+                         ['tunnel', 'openchamber', 'desktop', 'gate', 'gateway', 'dashboard'])
+        self.assertEqual([call.args[1] for call in stop_component.call_args_list],
+                         ['gateway', 'gate', 'dashboard', 'openchamber', 'desktop'])
+        stop_tunnel.assert_called_once()
