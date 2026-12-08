@@ -113,7 +113,7 @@ class TestProfileTest(ProfileToolTestCase):
                          REPO_ROOT / 'bin/deltarelay')
 
         rendered = '\n'.join(outputs)
-        self.assertIn(str(self.repo / '.release-test/current/bin/deltarelay'), rendered)
+        self.assertIn(str(self.repo / '.release/current/bin/deltarelay'), rendered)
         self.assertIn(f'start --config {config_file} --no-frontend', rendered)
         self.assertIn('setup deltarelay-vps /root/.local/share/deltarelay/release-test', rendered)
         self.assertIn('--ssh-port 22 --remote-port 18787 --wait', rendered)

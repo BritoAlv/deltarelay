@@ -4,7 +4,7 @@
 The release workflow keeps its data out of the production checkout:
 
 * ``test`` writes a fully isolated supervisor profile (config, state, tokens,
-  logs, ports, and project root) for the ``.release-test`` bundle.
+  logs, ports, and project root) for the installed release.
 * ``seed-production`` converts the live JSON configuration and its SSH
   provider document into portable TOML files. It never writes to the source
   files and never starts or stops a service.
@@ -148,7 +148,7 @@ def create_test_profile(*, root=None, workspace=None, opencode_service_file=None
     repo_root = _absolute(repo_root)
     root = _absolute(root or repo_root / '.runtime/profiles/release-test')
     workspace = _absolute(workspace or repo_root)
-    release_root = _absolute(release_root or repo_root / '.release-test')
+    release_root = _absolute(release_root or repo_root / '.release')
     service_file = _absolute(opencode_service_file) if opencode_service_file else None
 
     config_file = root / 'config/supervisor.toml'
@@ -503,7 +503,7 @@ def _parser():
     test.add_argument('--opencode-service-file', type=Path,
                       help='existing OpenCode service registration used read-only by gate/dashboard')
     test.add_argument('--release-root', type=Path,
-                      help='release bundle root for the printed commands (default: <repo>/.release-test)')
+                      help='release bundle root for the printed commands (default: <repo>/.release)')
     test.add_argument('--force', action='store_true',
                       help='replace an existing config, tokens, and upstream catalog')
 

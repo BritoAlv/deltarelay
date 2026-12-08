@@ -243,7 +243,7 @@ check, remove `OPENCODE_SERVER_*` from its launch environment, and launch:
 
 ```sh
 env -u OPENCODE_SERVER_USERNAME -u OPENCODE_SERVER_PASSWORD \
-  code --profile DeltaRelay /home/alvaro/proyectos/deltarelay
+  code --profile DeltaRelay "$PWD"
 ```
 
 The gate discards client Authorization and injects the current service password.
@@ -254,7 +254,7 @@ rotating service password. Launch a fresh VS Code process with:
 ```sh
 OPENCODE_SERVER_USERNAME=opencode \
 OPENCODE_SERVER_PASSWORD="$(cat /private/gate-password)" \
-  code --profile DeltaRelay /home/alvaro/proyectos/deltarelay
+  code --profile DeltaRelay "$PWD"
 ```
 
 With this flag, `/healthz` also requires Basic auth. The default unprotected
