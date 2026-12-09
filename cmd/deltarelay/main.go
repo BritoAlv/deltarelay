@@ -9,10 +9,9 @@ import (
 	"os/signal"
 	"syscall"
 
+	"deltarelay/internal/buildinfo"
 	"deltarelay/internal/protocol"
 )
-
-const version = "0.3.0"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -29,7 +28,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	switch args[0] {
 	case "version", "--version", "-v":
-		fmt.Fprintf(stdout, "deltarelay %s (relay protocol %d, chunk format %d)\n", version, protocol.RelayVersion, protocol.Version)
+		fmt.Fprintf(stdout, "deltarelay %s (relay protocol %d, chunk format %d)\n", buildinfo.Version, protocol.RelayVersion, protocol.Version)
 		return nil
 	case "serve":
 		return serve(ctx, args[1:], stderr)

@@ -181,6 +181,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "read-only dashboard", http.StatusMethodNotAllowed)
 		return
 	}
+	if r.URL.Path == "/api/build" {
+		h.build(w, r)
+		return
+	}
 	if r.URL.Path == "/api/dashboard" || r.URL.Path == "/api/dashboard/requests" || r.URL.Path == "/api/dashboard/usage" || r.URL.Path == "/api/dashboard/usage/export" {
 		h.snapshot(w, r)
 		return
