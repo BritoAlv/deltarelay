@@ -1,5 +1,4 @@
 ---
-import DashboardFooter from "../components/DashboardFooter.astro"
 import MeasurementSection from "../components/MeasurementSection.astro"
 import DashboardLayout from "../layouts/DashboardLayout.astro"
 ---
@@ -11,9 +10,10 @@ import DashboardLayout from "../layouts/DashboardLayout.astro"
   subtitle="How original request bodies become smaller encoded uploads."
   headingId="measurement-title"
   idPrefix="measurement-"
+  footerHref="/"
+  footerLabel="Back to dashboard"
 >
   <MeasurementSection />
-  <DashboardFooter href="/" label="Back to dashboard" />
 
   <Fragment slot="scripts">
     <script src="../scripts/measurement-main.ts"></script>
