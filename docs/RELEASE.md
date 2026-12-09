@@ -43,8 +43,8 @@ with the embedded remote helpers, creates `.release/versions/<utc>-<sha>/`,
 switches `current` atomically, and keeps the last three versions. It never
 writes `.release/config` or `.runtime`.
 
-Running services keep their current version until restarted. Start/stop through
-devlaunch or the CLI when you want to pick up a new build.
+Running services keep their current version until restarted. Use the CLI to
+start or stop them when you want to pick up a new build.
 
 The portable `dist/deltarelay-<id>-linux-amd64.tar.gz` contains only the three
 binaries and a README. It can be extracted anywhere; first run creates
@@ -52,7 +52,7 @@ release-local configuration and state.
 
 ## Profiles on this machine
 
-| | Production | Test |
+| | Production | Development |
 | --- | --- | --- |
 | Config | `.release/config/deltarelay/supervisor.toml` | `.runtime/profiles/release-test/config/supervisor.toml` |
 | Data | `.runtime/codespace-test` | `.runtime/profiles/release-test/state` |
@@ -62,9 +62,9 @@ release-local configuration and state.
 | Local tunnel | `18787` | `19787` |
 | Remote | `/root/.local/share/deltarelay`, port `8787` | `/root/.local/share/deltarelay/release-test`, port `18787` |
 
-Both profiles execute the same `.release/current` binaries. They have separate
-tokens, state, logs, ports, and remote directories. The test profile reads the
-production OpenCode service file read-only so gate/dashboard checks can run
+Both profiles execute the same `.release/current` binaries. The development
+profile has its own tokens, state, logs, ports, and remote directory. It reads
+the production OpenCode service file read-only so gate/dashboard checks can run
 without another OpenCode instance.
 
 ## Start and stop
@@ -82,7 +82,7 @@ and tunnel. They do not start or stop OpenCode, the desktop frontend, or the
 remote relay. Production therefore keeps OpenCode and the VPS relay running
 when the local web entry is stopped.
 
-Test:
+Development:
 
 ```sh
 .release/current/bin/deltarelay status --config .runtime/profiles/release-test/config/supervisor.toml
@@ -91,9 +91,9 @@ Test:
 .release/current/bin/deltarelay stop-local --config .runtime/profiles/release-test/config/supervisor.toml --yes
 ```
 
-The test stack is kept **off locally and remotely** and is ready to start. It
-has no devlaunch entry. Start the local services, then recover the remote test
-relay so the tunnel can connect:
+The development stack is kept **off locally and remotely** and is ready to
+start. Start the local services, then recover the remote development relay so
+the tunnel can connect:
 
 ```sh
 .release/current/bin/deltarelay start-local --config .runtime/profiles/release-test/config/supervisor.toml
@@ -101,20 +101,11 @@ relay so the tunnel can connect:
 ```
 
 `stop-local` leaves the remote relay running, matching production semantics.
-Stop the remote test relay explicitly:
+Stop the remote development relay explicitly:
 
 ```sh
 ssh deltarelay-vps "pkill -f '[r]elease-test/deltarelay serve' || true"
 ```
-
-An optional devlaunch manifest is kept at
-`.runtime/profiles/release-test/devlaunch.toml`. Apply it only if you want a
-**DeltaRelay Test** desktop entry; applying it from a tool session and from the
-desktop requires the two-store command shown below.
-
-Devlaunch entries:
-
-- **DeltaRelay Web** — production profile; starts/stops local services.
 
 ## Remote installation
 
@@ -143,22 +134,12 @@ Because production runs from `.release`, editing tracked source files does not
 affect the live services. The checkout is safe for development even while
 production is connected.
 
-For risky or long-running work, use a temporary worktree so the main checkout
-and its build outputs stay untouched:
+Branching, worktree, verification and delivery steps are in the
+[development workflow](../DEVELOPMENT_WORKFLOW.md). Production's `.release` and
+`.runtime` stay in the main checkout; a feature worktree has its own ignored
+copies and cannot update the live release.
 
-```sh
-git worktree add ../deltarelay-work dev
-cd ../deltarelay-work
-# edit, build, test, commit
-cd ../deltarelay
-git worktree remove --force ../deltarelay-work
-```
-
-After merging into `dev`, merge `dev` into `main`, run `make release`, and
-restart the components or the devlaunch entry. A release build does not disturb
-running services.
-
-Source mode remains available for debugging:
+Source mode remains available for debugging against the development profile:
 
 ```sh
 uv run ./deltarelay start --config .runtime/profiles/release-test/config/supervisor.toml --no-frontend
@@ -183,23 +164,6 @@ from a release. Configuration files stay portable between the two.
 
 - Release builds and profile commands never rewrite production configuration.
   Update profile files only with an explicit profile/seed command.
-
-## Devlaunch XDG store
-
-`devlaunch` writes manifests and desktop entries under `XDG_DATA_HOME/devlaunch`.
-An OpenCode tool session can set `XDG_DATA_HOME` to
-`.runtime/codespace-test/profile/data`, while the desktop session reads
-`~/.local/share/devlaunch`. Updating an entry from the tool session can
-therefore update the wrong store.
-
-Apply desktop entries with the XDG variables cleared:
-
-```sh
-env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
-  devlaunch apply --file <manifest>
-```
-
-Apply to both stores when a tool-session entry is also wanted.
 
 ## Rollback
 
