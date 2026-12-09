@@ -28,12 +28,18 @@ export function shortCommit(value: string): string {
   return value.slice(0, 7)
 }
 
-export function formatBuild(info: BuildInfo | null): string {
-  if (!info) return "DeltaRelay"
-  const parts = [`DeltaRelay ${versionLabel(info.version)}`]
-  if (info.commit) parts.push(`${shortCommit(info.commit)}${info.modified ? "+" : ""}`)
-  if (info.commit_time) parts.push(info.commit_time.slice(0, 10))
-  return parts.join(" · ")
+export interface BuildParts {
+  version: string
+  meta: string
+  details: string
+}
+
+export function buildParts(info: BuildInfo | null): BuildParts | null {
+  if (!info) return null
+  const meta: string[] = []
+  if (info.commit) meta.push(`${shortCommit(info.commit)}${info.modified ? "+" : ""}`)
+  if (info.commit_time) meta.push(info.commit_time.slice(0, 10))
+  return { version: versionLabel(info.version), meta: meta.join(" · "), details: buildDetails(info) }
 }
 
 export function buildDetails(info: BuildInfo | null): string {

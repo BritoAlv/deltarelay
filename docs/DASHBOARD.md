@@ -399,12 +399,12 @@ or aged out by a query. The original full `GET /api/dashboard` remains available
 for compatible diagnostic clients. Charts skip unchanged data, and timestamp
 formatters are reused across redraws.
 
-Every page footer shows the build identity of the running Go engine: semantic
+The sidebar build line shows the identity of the running Go engine: semantic
 version, short VCS revision, commit date, and a `+` marker when the working tree
 was modified at build time. It reads `GET /api/build`, which exposes Go's
 embedded VCS metadata and remains available when the gateway is down. The exact
-revision and commit timestamp are available in the footer tooltip; no external
-service is contacted.
+revision and commit timestamp are available in the tooltip; no external service
+is contacted.
 
 The Go dashboard authenticates its own `GET /dashboard` or
 `GET /dashboard/requests` to the local gateway; it forwards only the documented

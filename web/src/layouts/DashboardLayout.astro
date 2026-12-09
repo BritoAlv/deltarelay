@@ -1,7 +1,6 @@
 ---
 import "../styles/dashboard.css"
 import "../styles/usage.css"
-import DashboardFooter from "../components/DashboardFooter.astro"
 import DashboardHeader from "../components/DashboardHeader.astro"
 import Icon from "../components/Icon.astro"
 import Sidebar from "../components/Sidebar.astro"
@@ -16,8 +15,6 @@ interface Props {
   refreshNote?: string
   headingId?: string
   idPrefix?: string
-  footerHref?: string
-  footerLabel?: string
 }
 
 const {
@@ -29,8 +26,6 @@ const {
   refreshNote = "Auto-refresh every 10s",
   headingId,
   idPrefix = "",
-  footerHref,
-  footerLabel,
 } = Astro.props
 
 const pages = {
@@ -80,7 +75,6 @@ const tabs = [
         <div id={noticeId} class="notice" role="status" hidden></div>
         <noscript><div class="notice">Enable JavaScript to load local diagnostics. This page makes no provider requests.</div></noscript>
         <slot />
-        <DashboardFooter href={footerHref} label={footerLabel} />
       </main>
     </div>
 
@@ -90,7 +84,7 @@ const tabs = [
 
     <slot name="overlays" />
     <slot name="scripts" />
-    <script src="../scripts/footer.ts"></script>
+    <script src="../scripts/build-info.ts"></script>
     <script src="../scripts/theme.ts"></script>
   </body>
 </html>

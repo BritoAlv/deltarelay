@@ -21,6 +21,12 @@ const { current = "overview" } = Astro.props
   </nav>
   <div class="sidebar-bottom">
     <div class="sidebar-appearance"><ThemePicker /></div>
-    <div class="sidebar-version"><span>DELTARELAY</span></div>
+    <div class="sidebar-version">
+      <span>DELTARELAY</span>
+      <span class="sidebar-build" data-build-info>
+        <span class="sidebar-build-version" data-build-version></span>
+        <span class="sidebar-build-meta" data-build-meta></span>
+      </span>
+    </div>
   </div>
 </aside>
