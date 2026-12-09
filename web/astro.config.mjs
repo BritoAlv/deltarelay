@@ -13,6 +13,7 @@ export default defineConfig({
     build: { assetsInlineLimit: 0 },
     server: {
       proxy: {
+        "/api/build": "http://127.0.0.1:8790",
         "/api/dashboard": "http://127.0.0.1:8790",
         "/api/inspection": "http://127.0.0.1:8790",
         "/api/opencode": "http://127.0.0.1:8790",

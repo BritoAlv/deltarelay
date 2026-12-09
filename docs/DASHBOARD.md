@@ -746,9 +746,9 @@ Keep the credential-bearing API in Go while Astro serves hot-reloaded assets:
 pnpm dev
 ```
 
-Visit **http://127.0.0.1:4321**. Vite proxies only `/api/dashboard`,
-`/api/inspection`, `/api/opencode`, and `/api/system` to the local Go listener on
-port 8790.
+Visit **http://127.0.0.1:4321**. Vite proxies only `/api/build`,
+`/api/dashboard`, `/api/inspection`, `/api/opencode`, and `/api/system` to the
+local Go listener on port 8790.
 The browser still receives no gateway token. Bind the
 development server to loopback and do not expose it as a production service.
 
