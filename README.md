@@ -412,10 +412,15 @@ input and sync again to measure reuse; use a subcommand's `-h` for options.
 
 ## Development
 
-For the manual `.release` build, production and isolated test profiles, the
-portable tarball, and the source/release parity workflow, see
-[releases and profiles](docs/RELEASE.md). Production and test share the same
-release binaries and select their ports, state, and remote through `--config`.
+For the issue, worktree, branch, verification and delivery process, see
+[development workflow](DEVELOPMENT_WORKFLOW.md). Behavior changes follow the
+issue and worktree flow; documentation-only changes can go directly to `dev`.
+
+For the manual `.release` build, production and isolated development profiles,
+the portable tarball, and the source/release parity workflow, see
+[releases and profiles](docs/RELEASE.md). Production and development share the
+same release binaries and select their ports, state, and remote through
+`--config`.
 A release uses `bin/deltarelay` as a native launcher for the packaged
 `bin/deltarelay-python` bundle; the launcher clears inherited PyInstaller
 `_MEI` state, so no shell wrapper outside `.release` is needed.
@@ -427,12 +432,14 @@ make verify
 ```
 
 This requires the cached dashboard dependencies and a C compiler for Go race
-tests. Tests use local services and mock providers, not real model accounts.
-Installed-OpenCode tests (`make opencode-test`) and performance comparisons
-(`make baseline-benchmark`) are opt-in.
+tests. It is the merge gate before a feature reaches `dev`. Tests use local
+services and mock providers, not real model accounts. Installed-OpenCode tests
+(`make opencode-test`) and performance comparisons (`make baseline-benchmark`)
+are opt-in.
 
 ## Documentation
 
+- [Development workflow](DEVELOPMENT_WORKFLOW.md)
 - [OpenCode Desktop and remote computer setup](docs/SETUP.md)
 - [OpenChamber + DeltaRelay](docs/OPENCHAMBER.md)
 - [Varro + VS Code integration](docs/VARRO_VSCODE.md)
