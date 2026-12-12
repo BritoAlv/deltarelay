@@ -470,3 +470,10 @@ and recovery.
 
 **Compatibility with these other clients is not currently established.** Do not
 assume that changing their provider URL alone is sufficient.
+
+## License
+
+Copyright (C) 2026 DeltaRelay contributors.
+
+GPL-3.0-only. See [`LICENSE`](LICENSE), [`COPYRIGHT`](COPYRIGHT), and
+[`THIRD_PARTY_NOTICES`](THIRD_PARTY_NOTICES).

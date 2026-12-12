@@ -2,6 +2,7 @@
   "name": "@deltarelay/dashboard",
   "private": true,
   "version": "0.1.0",
+  "license": "GPL-3.0-only",
   "type": "module",
   "scripts": {
     "dev": "ASTRO_TELEMETRY_DISABLED=1 node node_modules/astro/astro.js dev --host 127.0.0.1",
