@@ -1,0 +1,31 @@
+DeltaRelay third-party notices
+==============================
+
+DeltaRelay is licensed GPL-3.0-only. It uses the following major third-party
+projects. The complete resolved dependency graph and exact versions are recorded
+in pnpm-lock.yaml. Each dependency remains under its own license; consult the
+package for the authoritative text.
+
+Runtime
+-------
+- Go standard library and toolchain — BSD-3-Clause
+- Python standard library (supervisor and release tools) — PSF-2.0
+- Node.js built-in modules (OpenCode plugin) — MIT
+
+Dashboard
+---------
+- Astro — MIT
+- CodeMirror 6 (commands, lang-json, language, search, state, view) — MIT
+- Lezer highlight — MIT
+- HexCanvas (core, element) — MIT
+- esbuild, Vite, Rollup — MIT (build tooling)
+- TypeScript — Apache-2.0 (build and type-check tooling)
+- happy-dom — MIT (tests only)
+
+Build tooling
+-------------
+- pnpm — MIT
+- uv — MIT OR Apache-2.0
+
+System libraries are provided by the Linux distribution and are not vendored by
+this project.
