@@ -186,9 +186,9 @@ def ensure_relay(root, expected, port=18787, *, auto_port=False):
             str(binary), 'serve', '--listen', f'127.0.0.1:{port}',
             '--data', str(data), '--token-file', str(root / 'relay.token'),
             '--upstreams', str(root / 'upstreams.json'),
-            # Match serve's normal journal capacity; recovery must not impose
-            # a smaller lifetime request cap. Existing claims are never erased.
-            '--max-cache-bytes', str(2 << 30), '--max-journal-records', '100000',
+            # Match serve's normal cache limit and journal capacity; recovery
+            # must not impose smaller limits. Existing claims are never erased.
+            '--max-cache-bytes', str(10 << 30), '--max-journal-records', '100000',
         ]
         if auto_port:
             command.append('--auto-port')
