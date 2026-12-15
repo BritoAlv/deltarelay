@@ -52,9 +52,10 @@ type listenerRecord struct {
 }
 
 type healthInfo struct {
-	Version    int    `json:"version"`
-	StateID    string `json:"state_id"`
-	Forwarding bool   `json:"forwarding"`
+	Version       int    `json:"version"`
+	StateID       string `json:"state_id"`
+	Forwarding    bool   `json:"forwarding"`
+	MaxCacheBytes int64  `json:"max_cache_bytes"`
 }
 
 // Recover resolves the remote root, takes the non-blocking recovery lock, and
@@ -167,9 +168,9 @@ func Ensure(ctx context.Context, root, expected string, port int, autoPort bool)
 			binary, "serve", "--listen", fmt.Sprintf("127.0.0.1:%d", port),
 			"--data", data, "--token-file", filepath.Join(root, "relay.token"),
 			"--upstreams", filepath.Join(root, "upstreams.json"),
-			// Match serve's normal journal capacity. Recovery must not impose
-			// a smaller lifetime request cap or erase existing claims.
-			"--max-cache-bytes", strconv.FormatInt(2<<30, 10), "--max-journal-records", "100000",
+			// Match serve's normal cache limit and journal capacity. Recovery
+			// must not impose smaller limits or erase existing claims.
+			"--max-cache-bytes", strconv.FormatInt(10<<30, 10), "--max-journal-records", "100000",
 		}
 		if autoPort {
 			command = append(command, "--auto-port")
@@ -598,7 +599,8 @@ func relayInfo(port int, token, expected string, timeout time.Duration) (*health
 	if !truthy(object["forwarding"]) {
 		return nil, recoveryError("Relay forwarding is disabled; check the upstream allowlist")
 	}
-	return &healthInfo{Version: int(version), StateID: stateID, Forwarding: true}, nil
+	maxCacheBytes, _ := object["max_cache_bytes"].(float64)
+	return &healthInfo{Version: int(version), StateID: stateID, Forwarding: true, MaxCacheBytes: int64(maxCacheBytes)}, nil
 }
 
 func truthy(value any) bool {

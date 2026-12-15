@@ -102,8 +102,7 @@ func validHealth(result SystemHealth) bool {
 	if !(result.ContractVersion == 1 && statusTimestamp(result.CollectedAt) && result.Network != nil &&
 		statusTimestamp(result.Network.CollectedAt) && validRemote(result.Network.Remote) &&
 		oneOf(result.Connection, "connected", "not_ready", "remote_stopped", "no_internet", "vps_unreachable", "unknown") &&
-		(result.SystemConnected == nil || (result.Connection == "connected" || result.Connection == "not_ready") &&
-			*result.SystemConnected == (result.Connection == "connected")) &&
+		(result.SystemConnected == nil || *result.SystemConnected == (result.Connection == "connected")) &&
 		oneOf(result.Summary, "sampling", "unavailable", "stale", "not_ready", "remote_stopped", "no_internet", "unreachable", "forwarding_disabled", "attention", "ok") &&
 		oneOf(result.Diagnostics.State, "sampling", "unavailable", "stale", "ready") &&
 		nullableStatusTimestamp(result.Diagnostics.CheckedAt) && safeCode.MatchString(result.Diagnostics.Error) &&
