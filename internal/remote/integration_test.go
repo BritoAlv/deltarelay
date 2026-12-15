@@ -166,6 +166,9 @@ func assertHealthy(t *testing.T, port int, token, identity string) {
 	if info == nil || info.Version != 2 || info.StateID != identity || !info.Forwarding {
 		t.Fatalf("health info = %+v", info)
 	}
+	if info.MaxCacheBytes != 10<<30 {
+		t.Fatalf("health max_cache_bytes = %d, want %d", info.MaxCacheBytes, int64(10<<30))
+	}
 }
 
 func TestRecoverEnsureRestartIntegration(t *testing.T) {
