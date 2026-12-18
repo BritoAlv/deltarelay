@@ -65,14 +65,19 @@ explicit ports, `autoStart: false`, and `autoUpdate: false`.
 Do not restart a service with active Desktop/TUI sessions just to pin a port.
 The gate follows dynamic ports/passwords in the profile registration. If you
 want a fixed upstream port, schedule a maintenance window first. Run these
-commands with the same environment as your existing OpenCode service:
+commands with the same environment as your existing OpenCode service, using the
+OpenCode CLI rather than the desktop executable:
 
 ```sh
-opencode service get port
-opencode service set port 4096
-opencode service restart
-opencode service status
+OPENCODE_CLI=/usr/share/opencode/opencode-cli
+"$OPENCODE_CLI" service get port
+"$OPENCODE_CLI" service set port 4096
+"$OPENCODE_CLI" service restart
+"$OPENCODE_CLI" service status
 ```
+
+Change `OPENCODE_CLI` if OpenCode is installed elsewhere; see
+[OpenCode CLI location](SETUP.md#opencode-cli-location).
 
 Before interactive gate acceptance, verify Varro can attach directly. Temporarily
 set `varro.server.port` to the port in the profile's `service.json`, with
@@ -378,9 +383,12 @@ Desktop/TUI backend**):
    session identity and history remain the same.
 
 Inspect `profile-opencode.sh service status`, process listings, and
-the configured local profile's `control/gateway.log` before and after. UI prompt visibility,
-native diffs, and same-session continuity need actual editor acceptance, not
-just HTTP tests. Automated fixtures exercise failures without stopping services.
+the configured local profile's `control/gateway.log` before and after. Make sure
+the profile launcher reaches the current OpenCode CLI
+([OpenCode CLI location](SETUP.md#opencode-cli-location)); the CLI process is
+named `opencode-cli`. UI prompt visibility, native diffs, and same-session
+continuity need actual editor acceptance, not just HTTP tests. Automated
+fixtures exercise failures without stopping services.
 
 ## Attach-only limitations
 

@@ -179,6 +179,12 @@ the same identity/state directory as the gateway. Each component can use:
   an explicit `stop_command` before **Shut down system** is enabled; the
   supervisor never guesses a process to kill. `status_command` is used for
   lifecycle checks and must not mutate state.
+- `components.opencode` commands must invoke the OpenCode CLI (`service start`,
+  `restart`, `stop`), not the desktop client. The example uses
+  `/usr/share/opencode/opencode-cli`, the current Debian/Ubuntu package CLI
+  location, so it does not depend on a user-local `opencode` wrapper; adjust it
+  if OpenCode is installed elsewhere. Verify the CLI after OpenCode upgrades; see
+  [OpenCode CLI location](SETUP.md#opencode-cli-location).
 - Optional `match` arguments for an executable that rewrites its argv (Desktop)
   or that must be distinguished by profile arguments (OpenChamber). Do not use
   broad process matches.

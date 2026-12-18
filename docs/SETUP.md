@@ -59,6 +59,48 @@ Do not point Desktop, OpenChamber, or another frontend at a remote OpenCode
 server by accident: the plugin and local gateway must run next to the OpenCode
 server making the provider calls.
 
+### OpenCode CLI location
+
+DeltaRelay's supervisor starts, stops, and inspects the shared OpenCode service
+with the OpenCode **CLI**, not the desktop frontend executable. The current
+OpenCode Debian/Ubuntu package (2.6.x) installs:
+
+- `/usr/share/opencode/opencode-cli`: CLI and background service server.
+- `/usr/bin/opencode`: native desktop client.
+- `/opt/OpenCode/ai.opencode`: compatibility symlink to the desktop client.
+
+Older packages installed the CLI at `/opt/OpenCode/resources/opencode-cli`.
+After an upgrade, a user-local `opencode` launcher such as
+`~/.local/bin/opencode` may still point at that removed path. Starting the
+service then fails with exit code 127:
+
+```text
+/home/YOU/.local/bin/opencode: 3: exec: /opt/OpenCode/resources/opencode-cli: not found
+```
+
+The supervisor logs `command_failed`, `service.json` remains stale, and the gate
+returns 503 `service_down`. Update the launcher to exec the installed CLI:
+
+```sh
+#!/bin/sh
+exec /usr/share/opencode/opencode-cli "$@"
+```
+
+Alternatively, configure `components.opencode` `start_command`,
+`restart_command`, and `stop_command` with the absolute CLI path as in
+[`deploy/supervisor.example.json`](../deploy/supervisor.example.json). If you use
+an isolated profile launcher such as `profile-opencode.sh`, make sure its final
+`exec` reaches the updated CLI too. Verify the CLI before restarting the
+supervisor or recovering the OpenCode component:
+
+```sh
+opencode --version
+opencode service status
+```
+
+Use the installed CLI path if `opencode` is not on `PATH` or resolves to a
+different executable.
+
 ## 1. Build
 
 From the repository:
@@ -449,6 +491,7 @@ Common checks:
 | 507 | Cache, response storage, or request-journal limit reached. Check byte usage and `--max-journal-records`: retained request claims can fill the journal even with free disk space. Raise the limit; never delete claims to make room. |
 | Midstream error | Provider/network disconnect or idle timeout; output is aborted, not replaced with fake SSE |
 | No gateway counters | Wrong provider ID, plugin load failure, or a different OpenCode server |
+| OpenCode server stopped or gate 503 `service_down` after an OpenCode upgrade | Supervisor activity shows `command_failed` and exit 127 for a stale user-local `opencode` launcher. Repoint it to `/usr/share/opencode/opencode-cli` (or use that absolute path in `components.opencode`) and start/recover OpenCode. See [OpenCode CLI location](#opencode-cli-location). |
 | Provider 401/403 | Original account credential, region, model entitlement, or VPS IP restriction |
 | ChatGPT token sharing rejects an unsupported feature after changing reasoning | Enable `chatgptTokenSharingProviders: ["openai"]` in this profile's DeltaRelay options; see persistent compatibility above |
 
