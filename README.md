@@ -226,7 +226,9 @@ controls.
 - **Remote setup:** An existing trusted Linux amd64/arm64 computer with Python 3,
   noninteractive SSH authentication, and a trusted host key.
 - **OpenCode integration:** OpenCode V2, a working provider connection, and Node.js
-  22+. The plugin has no npm dependencies.
+  22+. The plugin has no npm dependencies. The current Debian/Ubuntu package
+  installs the CLI at `/usr/share/opencode/opencode-cli` and Desktop at
+  `/usr/bin/opencode`; see [OpenCode CLI location](docs/SETUP.md#opencode-cli-location).
 - **Frontend:** OpenCode Desktop, TUI, or the optional OpenChamber Desktop. All
   attach to the same OpenCode service.
 - **Varro integration (optional):** VS Code 1.107+ and a Varro build with

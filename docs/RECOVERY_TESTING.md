@@ -51,13 +51,17 @@ Suggested handoff to the independent OpenCode instance:
 
    ```sh
    opencode service status
-   ps -o pid,lstart,cmd -C opencode -C deltarelay
+   ps -o pid,lstart,cmd -C opencode-cli -C opencode -C deltarelay
    ```
 
-   Also record the dashboard and supervisor PIDs, and whether the remote host is
-   running. On the map, note which nodes are **Ready**, **Running · unverified**,
-   **Unknown**, or intentionally **Stopped**. Do not treat a running process as a
-   working connection.
+   `opencode` must resolve to the current OpenCode CLI
+   (`/usr/share/opencode/opencode-cli` with the current package); a stale
+   user-local launcher breaks this check. See
+   [OpenCode CLI location](SETUP.md#opencode-cli-location). Also record the
+   dashboard and supervisor PIDs, and whether the remote host is running. On the
+   map, note which nodes are **Ready**, **Running · unverified**, **Unknown**, or
+   intentionally **Stopped**. Do not treat a running process as a working
+   connection.
 6. Keep a terminal available that is not managed by the stack, for example a
    local shell/SSH session on another machine, so you can collect evidence during
    a full outage. The private journal is at
