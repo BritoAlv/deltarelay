@@ -36,9 +36,9 @@
       "port": 8788
     },
     "opencode": {
-      "start_command": ["opencode", "service", "start"],
-      "restart_command": ["opencode", "service", "restart"],
-      "stop_command": ["opencode", "service", "stop"]
+      "start_command": ["/usr/share/opencode/opencode-cli", "service", "start"],
+      "restart_command": ["/usr/share/opencode/opencode-cli", "service", "restart"],
+      "stop_command": ["/usr/share/opencode/opencode-cli", "service", "stop"]
     },
     "openchamber": {
       "command": ["/absolute/path/to/deltarelay/deploy/openchamber/start-openchamber.sh"],
