@@ -42,7 +42,7 @@ are forwarded for the original API request, without translating model formats.
 - Git and access to this private repository to clone it. See the
   [clone instructions](../README.md#clone-on-a-new-computer); the checkout may
   live anywhere. Run this guide's build commands from its root.
-- Node.js 22+ for plugin tests and generating configuration, and a C compiler
+- Node.js 22.22.2+ for plugin tests and generating configuration, and a C compiler
   for `go test -race`. No npm dependencies need installing. Make is optional.
 - SSH for the recommended tunnel deployment; systemd only if using the optional
   service examples.

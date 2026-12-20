@@ -70,11 +70,14 @@ check the session directory before running destination-dependent commands.
 
 ## 3. Implement and verify
 
-Work inside the worktree. The first build installs the pinned dashboard
-dependencies from the offline pnpm store:
+Development uses Node `26.15.1` (pinned in `.nvmrc`) and `pnpm` 12.30.1 with the
+shared pnpm v11 store. The project supports Node `>=22.22.2` and pnpm `>=11`
+(declared in `package.json`). Work inside the worktree. The first build installs
+the pinned dashboard dependencies from the offline pnpm store:
 
 ```bash
 cd "$worktree"
+nvm use
 make verify
 ```
 

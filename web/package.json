@@ -12,20 +12,20 @@
     "test:browser": "pnpm build && node node_modules/typescript/bin/tsc -p tsconfig.test.json && node --test .test-build/test/browser.test.js"
   },
   "dependencies": {
-    "@codemirror/commands": "6.11.1",
+    "@codemirror/commands": "6.11.2",
     "@codemirror/lang-json": "6.0.2",
     "@codemirror/language": "6.13.1",
-    "@codemirror/search": "6.7.2",
+    "@codemirror/search": "6.7.3",
     "@codemirror/state": "6.7.6",
-    "@codemirror/view": "6.43.15",
+    "@codemirror/view": "6.44.3",
     "@hexcanvas/core": "0.2.0",
     "@hexcanvas/element": "0.2.0",
     "@lezer/highlight": "1.2.5",
     "astro": "5.18.2"
   },
   "devDependencies": {
-    "@types/node": "22.20.2",
-    "happy-dom": "20.9.0",
-    "typescript": "5.9.3"
+    "@types/node": "26.6.12",
+    "happy-dom": "21.0.4",
+    "typescript": "6.0.3"
   }
 }

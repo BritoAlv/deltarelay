@@ -218,7 +218,7 @@ controls.
 ### Requirements
 
 - **Build:** Go 1.24+ in a Linux/POSIX environment.
-- **Dashboard:** Python 3, Node.js 22.12+, pnpm 11+, and cached dependencies for
+- **Dashboard:** Python 3, Node.js 22.22.2+, pnpm 11+, and cached dependencies for
   [offline installation](docs/DASHBOARD.md#build-entirely-offline).
 - **Launcher:** uv and an existing Python 3.14 installation for the checkout workflow.
   The optional installed `deltarelay` command pins that interpreter and does not
