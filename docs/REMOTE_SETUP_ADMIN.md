@@ -95,7 +95,7 @@ ssh -o BatchMode=yes -o StrictHostKeyChecking=yes deltarelay \
 
 ## 4. Install DeltaRelay from your PC
 
-Install Go 1.24+, `uv`, Python 3.14, and Node.js 22.12+ on your PC. The launcher
+Install Go 1.24+, `uv`, Python 3.14, and Node.js 22.22.2+ on your PC. The launcher
 builds the dashboard using pnpm and its
 [offline dependencies](DASHBOARD.md#build-entirely-offline). If you have a trusted
 dashboard build from the same revision, put it in `web/dist/` in the checkout
