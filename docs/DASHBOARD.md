@@ -247,8 +247,8 @@ than hardcoded colors. `pnpm test` checks palette completeness and text contrast
 
 ## Build entirely offline
 
-Run from the repository root. Go 1.24+, Node.js 22.12+ and pnpm 11+ are needed to
-build. The committed lockfile was verified with pnpm 12.5.1. The cached native
+Run from the repository root. Go 1.24+, Node.js 22.22.2+ and pnpm 11+ are needed
+to build. The committed lockfile was verified with pnpm 12.30.1. The cached native
 toolchain used here targets Linux x64/glibc; its explicit Rollup binary dependency
 avoids silently skipped optional native packages during offline installs. Other
 build platforms need their corresponding cached native tooling. This does not
