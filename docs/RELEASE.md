@@ -60,7 +60,7 @@ release-local configuration and state.
 | Gateway | `18788` | `19788` |
 | Gate | `18789` | `19799` |
 | Local tunnel | `18787` | `19787` |
-| Remote | `/root/.local/share/deltarelay`, port `8787` | `/root/.local/share/deltarelay/release-test`, port `18787` |
+| Remote | `/home/<user>/.local/share/deltarelay`, port `8787` | `/home/<user>/.local/share/deltarelay/release-test`, port `18787` |
 
 Both profiles execute the same `.release/current` binaries. The development
 profile has its own tokens, state, logs, ports, and remote directory. It reads
