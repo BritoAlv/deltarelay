@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"deltarelay/internal/fsx"
+	"deltarelay/internal/segmentlog"
 	transferstats "deltarelay/internal/transfer"
 )
 
@@ -103,17 +104,29 @@ func TestCaptureLinkPersistenceAndValidation(t *testing.T) {
 	r.AttachCapture(sequence, captureID)
 	r.Finish(sequence, 200, false, "", sampleTransfer, 1, 1)
 	r.Close()
-	if saved := readSnapshot(t, path); saved.RecentRequests[0].CaptureID != captureID {
+	reopened := recorder(t, path)
+	if saved := reopened.Snapshot(); saved.RecentRequests[0].CaptureID != captureID {
 		t.Fatal("capture link was not persisted")
 	}
-	data, err := os.ReadFile(path)
+	reopened.Close()
+
+	legacy := filepath.Join(t.TempDir(), "legacy.json")
+	now := time.Now().UTC()
+	bad := Snapshot{
+		Version: 1, Host: "local", Since: now.Add(-time.Hour), AccountingVersion: currentAccountingVersion,
+		Totals: Totals{Requests: 1}, HostTotals: map[string]Totals{"local": {Requests: 1}},
+		Sessions:       []Session{{Host: "local", ID: "ses_capture", StartedAt: now, UpdatedAt: now, Upstream: "mock", LastStatus: 200, LastRequestID: "captured-request-0001", Totals: Totals{Requests: 1}}},
+		RecentRequests: []Request{{Host: "local", Sequence: 1, ID: "captured-request-0001", SessionID: "ses_capture", Upstream: "mock", Kind: "primary", StartedAt: now, FinishedAt: &now, State: "completed", Status: 200, CaptureID: "not-a-capture-id"}},
+		Traffic:        newTraffic(now),
+	}
+	data, err := json.Marshal(bad)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte(strings.Replace(string(data), captureID, "not-a-capture-id", 1)), 0600); err != nil {
+	if err := os.WriteFile(legacy, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Open(path); err == nil {
+	if _, err := Open(legacy); err == nil {
 		t.Fatal("malformed capture ID accepted from history")
 	}
 }
@@ -375,16 +388,11 @@ func TestRefusesUnsafeOrCorruptHistory(t *testing.T) {
 }
 
 func TestPersistenceFailureDoesNotLoseLiveStatistics(t *testing.T) {
-	directory := t.TempDir()
-	path := filepath.Join(directory, "history.json")
+	path := filepath.Join(t.TempDir(), "history.json")
 	r := recorderWith(t, path, fsx.WriteJSON, 2*time.Millisecond, time.Second)
-	// Moving the parent makes new atomic temporary files impossible. Do not
-	// chmod: tests can also run as root, where permission failures differ.
-	moved := directory + "-moved"
-	if err := os.Rename(directory, moved); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Rename(moved, directory) })
+	r.mu.Lock()
+	_ = r.writer.Close()
+	r.mu.Unlock()
 	sequence := r.Begin("request-00000000001", "ses_1", "mock", "primary")
 	r.Finish(sequence, 200, false, "", sampleTransfer, 0, 1)
 	waitFor(t, "persistence failure to be reported", func() bool { return r.Snapshot().PersistenceError })
@@ -398,7 +406,10 @@ func TestSlowPersistenceDoesNotDelayAccounting(t *testing.T) {
 	var block atomic.Bool
 	blocked := make(chan struct{}, 1)
 	release := make(chan struct{})
-	write := func(p string, value any) error {
+	r := recorderWith(t, path, fsx.WriteJSON, time.Millisecond, time.Second)
+	original := r.appendRecord
+	r.mu.Lock()
+	r.appendRecord = func(payload []byte) (segmentlog.Position, error) {
 		if block.Load() {
 			select {
 			case blocked <- struct{}{}:
@@ -406,9 +417,9 @@ func TestSlowPersistenceDoesNotDelayAccounting(t *testing.T) {
 			}
 			<-release
 		}
-		return fsx.WriteJSON(p, value)
+		return original(payload)
 	}
-	r := recorderWith(t, path, write, time.Millisecond, time.Second)
+	r.mu.Unlock()
 	block.Store(true)
 	sequence := r.Begin("request-00000000001", "ses_1", "mock", "primary")
 	select {
@@ -428,23 +439,28 @@ func TestSlowPersistenceDoesNotDelayAccounting(t *testing.T) {
 func TestPersistenceFailureIsRetriedWithTheNewestSnapshot(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "history.json")
 	var fail atomic.Bool
-	write := func(p string, value any) error {
+	r := recorderWith(t, path, fsx.WriteJSON, 2*time.Millisecond, time.Second)
+	original := r.appendRecord
+	r.mu.Lock()
+	r.appendRecord = func(payload []byte) (segmentlog.Position, error) {
 		if fail.Load() {
-			return errors.New("injected persistence failure")
+			return segmentlog.Position{}, errors.New("injected persistence failure")
 		}
-		return fsx.WriteJSON(p, value)
+		return original(payload)
 	}
-	r := recorderWith(t, path, write, 2*time.Millisecond, time.Second)
+	r.mu.Unlock()
 	fail.Store(true)
 	sequence := r.Begin("request-00000000001", "ses_1", "mock", "primary")
 	waitFor(t, "injected persistence failure", func() bool { return r.Snapshot().PersistenceError })
 	fail.Store(false)
 	r.Finish(sequence, 200, false, "", sampleTransfer, 0, 1)
 	waitFor(t, "successful retry", func() bool { return !r.Snapshot().PersistenceError })
-	waitFor(t, "newest snapshot to reach disk", func() bool {
-		snapshot := readSnapshot(t, path)
-		return snapshot.Totals.Requests == 1 && snapshot.Totals.BodyBytes == sampleTransfer.BodyBytes
-	})
+	r.Close()
+	reopened := recorder(t, path)
+	snapshot := reopened.Snapshot()
+	if snapshot.Totals.Requests != 1 || snapshot.Totals.BodyBytes != sampleTransfer.BodyBytes {
+		t.Fatalf("newest snapshot did not reach disk: %+v", snapshot.Totals)
+	}
 }
 
 func TestOlderSnapshotsCannotOverwriteNewerOnes(t *testing.T) {
@@ -453,9 +469,11 @@ func TestOlderSnapshotsCannotOverwriteNewerOnes(t *testing.T) {
 	blocked := make(chan struct{}, 1)
 	release := make(chan struct{})
 	var mu sync.Mutex
-	var requests []int64
-	write := func(p string, value any) error {
-		snapshot := value.(Snapshot)
+	var appended []int
+	r := recorderWith(t, path, fsx.WriteJSON, time.Millisecond, 2*time.Second)
+	original := r.appendRecord
+	r.mu.Lock()
+	r.appendRecord = func(payload []byte) (segmentlog.Position, error) {
 		if block.Load() {
 			select {
 			case blocked <- struct{}{}:
@@ -464,11 +482,11 @@ func TestOlderSnapshotsCannotOverwriteNewerOnes(t *testing.T) {
 			<-release
 		}
 		mu.Lock()
-		requests = append(requests, snapshot.Totals.Requests)
+		appended = append(appended, len(payload))
 		mu.Unlock()
-		return fsx.WriteJSON(p, snapshot)
+		return original(payload)
 	}
-	r := recorderWith(t, path, write, time.Millisecond, 2*time.Second)
+	r.mu.Unlock()
 	block.Store(true)
 	r.Begin("request-00000000001", "ses_1", "mock", "primary")
 	select {
@@ -476,23 +494,19 @@ func TestOlderSnapshotsCannotOverwriteNewerOnes(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("background writer never started")
 	}
-	// These updates arrive while an older snapshot is still being written.
 	r.Begin("request-00000000002", "ses_1", "mock", "primary")
 	r.Begin("request-00000000003", "ses_1", "mock", "primary")
 	close(release)
-	waitFor(t, "coalesced write of the newest snapshot", func() bool {
-		return readSnapshot(t, path).Totals.Requests == 3
-	})
 	r.Close()
+	reopened := recorder(t, path)
+	snapshot := reopened.Snapshot()
+	if snapshot.Totals.Requests != 3 || len(snapshot.RecentRequests) != 3 {
+		t.Fatalf("newest events were not persisted: %+v", snapshot.Totals)
+	}
 	mu.Lock()
 	defer mu.Unlock()
-	for i := 1; i < len(requests); i++ {
-		if requests[i] < requests[i-1] {
-			t.Fatalf("persisted an older snapshot after a newer one: %v", requests)
-		}
-	}
-	if len(requests) == 0 || requests[len(requests)-1] != 3 {
-		t.Fatalf("newest snapshot was not persisted last: %v", requests)
+	if len(appended) == 0 {
+		t.Fatal("background writer never persisted events")
 	}
 }
 
@@ -604,10 +618,11 @@ func TestTrafficAggregatesAreRetainedAndLegacyWindowsBecomeUnlimited(t *testing.
 	}
 	saved.Traffic.Hourly.RetentionSeconds = int64(31 * 24 * time.Hour / time.Second)
 	saved.Traffic.Daily.RetentionSeconds = int64(91 * 24 * time.Hour / time.Second)
-	if err := fsx.WriteJSON(path, saved); err != nil {
+	legacy := filepath.Join(t.TempDir(), "legacy.json")
+	if err := fsx.WriteJSON(legacy, saved); err != nil {
 		t.Fatal(err)
 	}
-	reopened := recorder(t, path)
+	reopened := recorder(t, legacy)
 	s := reopened.Snapshot()
 	if s.Traffic.Hourly.RetentionSeconds != 0 || s.Traffic.Daily.RetentionSeconds != 0 {
 		t.Fatalf("legacy retention windows were not normalized: %+v", s.Traffic)
@@ -694,5 +709,181 @@ func TestTrafficBucketsSurviveLoadWithoutRetentionWindows(t *testing.T) {
 	s := reopened.Snapshot()
 	if len(s.Traffic.Hourly.Buckets) != 2 || len(s.Traffic.Daily.Buckets) != 2 || s.Traffic.Hourly.RetentionSeconds != 0 || s.Traffic.Daily.RetentionSeconds != 0 {
 		t.Fatalf("old traffic buckets were discarded on load: %+v", s.Traffic)
+	}
+}
+
+func TestPerRequestPersistenceIsBoundedAndIdleQuiet(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.json")
+	seed := recorder(t, "")
+	for i := 0; i < 500; i++ {
+		sequence := seed.Begin(fmt.Sprintf("seed-request-%06d", i), "ses_seed", "mock", "primary")
+		seed.Finish(sequence, 200, false, "", sampleTransfer, 0, 1)
+	}
+	legacyData, err := json.Marshal(seed.Snapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, legacyData, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	writeCalls := 0
+	write := func(p string, value any) error {
+		mu.Lock()
+		writeCalls++
+		mu.Unlock()
+		return fsx.WriteJSON(p, value)
+	}
+	r, err := openRecorder(path, "local", write, 10*time.Millisecond, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(r.Close)
+	mu.Lock()
+	baselineWrites := writeCalls
+	mu.Unlock()
+	if baselineWrites != 1 {
+		t.Fatalf("migration wrote manifest %d times", baselineWrites)
+	}
+	var appendedBytes int64
+	var appends, syncs int
+	r.mu.Lock()
+	originalAppend, originalSync := r.appendRecord, r.syncRecords
+	r.appendRecord = func(payload []byte) (segmentlog.Position, error) {
+		mu.Lock()
+		appendedBytes += int64(len(payload))
+		appends++
+		mu.Unlock()
+		return originalAppend(payload)
+	}
+	r.syncRecords = func() error {
+		mu.Lock()
+		syncs++
+		mu.Unlock()
+		return originalSync()
+	}
+	r.mu.Unlock()
+	sequence := r.Begin("new-request-000000001", "ses_new", "mock", "primary")
+	r.Finish(sequence, 200, false, "", sampleTransfer, 0, 1)
+	waitFor(t, "new events to persist", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return len(r.pending) == 0 && !r.unsynced && r.revision == r.written
+	})
+	mu.Lock()
+	bytesAfter, appendsAfter, syncsAfter, writesAfter := appendedBytes, appends, syncs, writeCalls
+	mu.Unlock()
+	if bytesAfter > 4096 || appendsAfter == 0 || appendsAfter > 4 {
+		t.Fatalf("per-request persistence amplified writes: bytes=%d appends=%d", bytesAfter, appendsAfter)
+	}
+	if writesAfter != baselineWrites {
+		t.Fatalf("flush rewrote the manifest: %d -> %d", baselineWrites, writesAfter)
+	}
+	time.Sleep(60 * time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	if appendedBytes != bytesAfter || appends != appendsAfter || syncs != syncsAfter || writeCalls != writesAfter {
+		t.Fatalf("idle recorder kept writing: bytes=%d/%d appends=%d/%d syncs=%d/%d writes=%d/%d", appendedBytes, bytesAfter, appends, appendsAfter, syncs, syncsAfter, writeCalls, writesAfter)
+	}
+}
+
+func TestMigratesLegacySnapshotAndRecoversTornLogTail(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "history.json")
+	seed := recorder(t, "")
+	first := seed.Begin("legacy-request-000001", "ses_legacy", "mock", "primary")
+	seed.Finish(first, 200, false, "", sampleTransfer, 7, 9)
+	second := seed.Begin("legacy-request-000002", "ses_legacy", "mock", "title")
+	seed.Finish(second, 503, true, "relay_unreachable", sampleTransfer, 0, 5)
+	data, err := json.Marshal(seed.Snapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	r := recorder(t, path)
+	if s := r.Snapshot(); len(s.RecentRequests) != 2 || s.Totals.Requests != 2 || len(s.Sessions) != 1 || len(s.Traffic.Hourly.Buckets) != 1 {
+		t.Fatalf("migration lost legacy observations: %+v", s)
+	}
+	r.Close()
+	manifestData, err := os.ReadFile(path)
+	if err != nil || !bytes.Contains(manifestData, []byte(`"storage_version":2`)) {
+		t.Fatalf("manifest was not rewritten in segmented format: %v", err)
+	}
+	if _, err := os.Stat(path + ".legacy"); err != nil {
+		t.Fatalf("legacy backup missing: %v", err)
+	}
+	entries, err := os.ReadDir(logDirectory(path))
+	if err != nil || len(entries) == 0 {
+		t.Fatalf("segment log missing: %v", err)
+	}
+	last := filepath.Join(logDirectory(path), entries[len(entries)-1].Name())
+	f, err := os.OpenFile(last, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.Write([]byte{0, 0, 0, 40, '{', '"', 't'})
+	_ = f.Close()
+	reopened := recorder(t, path)
+	s := reopened.Snapshot()
+	if len(s.RecentRequests) != 2 || s.Totals.Requests != 2 {
+		t.Fatalf("torn tail lost valid records: %+v", s)
+	}
+	next := reopened.Begin("after-torn-request-01", "ses_legacy", "mock", "primary")
+	if next != 3 {
+		t.Fatalf("sequence did not continue after recovery: %d", next)
+	}
+	reopened.Finish(next, 200, false, "", sampleTransfer, 0, 1)
+	reopened.Close()
+	again := recorder(t, path)
+	if got := again.Snapshot(); len(got.RecentRequests) != 3 || got.Totals.Requests != 3 {
+		t.Fatalf("post-recovery events not durable: %+v", got)
+	}
+}
+
+func TestSegmentedMergeAndRequestEventsReplay(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.json")
+	r := recorder(t, path)
+	sequence := r.Begin("initial-request-00001", "ses_local", "mock", "primary")
+	r.Finish(sequence, 200, false, "", sampleTransfer, 1, 2)
+	r.Close()
+	merged := readSnapshot(t, path)
+	now := time.Now().UTC()
+	merged.Totals.Requests = 2
+	merged.HostTotals["beta"] = Totals{Requests: 1}
+	local := merged.HostTotals["local"]
+	local.Requests = 1
+	merged.HostTotals["local"] = local
+	merged.Sessions = append(merged.Sessions, Session{Host: "beta", ID: "ses_remote", StartedAt: now, UpdatedAt: now, Upstream: "mock", LastStatus: 200, LastRequestID: "remote-request-0001", Totals: Totals{Requests: 1}})
+	writer, err := segmentlog.OpenWriter(logDirectory(path), logSegmentBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mergePayload, err := marshalEvent(logEvent{Kind: eventMerge, Merge: &merged})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Append(mergePayload); err != nil {
+		t.Fatal(err)
+	}
+	remote := Request{Host: "beta", Sequence: sequence + 1, ID: "remote-request-0001", SessionID: "ses_remote", Upstream: "mock", Kind: "primary", StartedAt: now, FinishedAt: &now, State: "completed", Status: 200}
+	requestPayload, err := marshalEvent(logEvent{Kind: eventRequest, Request: &remote})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Append(requestPayload); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened := recorder(t, path)
+	s := reopened.Snapshot()
+	if s.Totals.Requests != 2 || len(s.RecentRequests) != 2 || s.RecentRequests[1].Host != "beta" || s.HostTotals["beta"].Requests != 1 || len(s.Sessions) != 2 {
+		t.Fatalf("segmented merge replay failed: %+v", s)
+	}
+	if next := reopened.Begin("after-merge-request-01", "ses_remote", "mock", "primary"); next != sequence+2 {
+		t.Fatalf("merged sequence offset wrong: %d", next)
 	}
 }

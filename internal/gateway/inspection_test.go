@@ -104,12 +104,24 @@ func TestOptInRequestInspectionAndCredentialIsolation(t *testing.T) {
 	if calls.Load() != 1 {
 		t.Fatal("inspection sent additional provider requests")
 	}
-	files, _ := os.ReadDir(filepath.Join(dir, retained.CaptureID))
-	for _, file := range files {
-		data, _ := os.ReadFile(filepath.Join(dir, retained.CaptureID, file.Name()))
+	err = filepath.WalkDir(dir, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() || entry.Name() == ".lock" {
+			return nil
+		}
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return readErr
+		}
 		if strings.Contains(string(data), "provider-secret") || strings.Contains(string(data), "secret=query") || strings.Contains(string(data), "private-provider-response") {
 			t.Fatal("provider credential, target or response reached capture disk")
 		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 

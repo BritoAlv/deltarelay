@@ -8,10 +8,12 @@ per-host files from the earlier layout are imported once and left as backups.
 
 import copy
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import tempfile
 import time
 
@@ -206,12 +208,13 @@ def _merge_traffic(target, source, source_host):
         target_series['buckets'].sort(key=lambda item: (_parse_time(item['start']), item.get('host') or ''))
 
 
-def merge_snapshot(target, source, source_host):
+def merge_snapshot(target, source, source_host, offset=None):
     """Merge one statistics snapshot into target and return its sequence offset."""
     if source.get('version') != 1 or not isinstance(source.get('sessions'), list) or not isinstance(source.get('recent_requests'), list):
         raise ProviderError('invalid_profile_history')
     source_host = source_host or source.get('host') or 'local'
-    offset = _max_sequence(target)
+    if offset is None:
+        offset = _max_sequence(target)
 
     source_totals = _totals(source.get('totals'))
     _add_totals(target['totals'], source_totals)
@@ -246,6 +249,150 @@ def merge_snapshot(target, source, source_host):
     target['evicted_sessions'] += source.get('evicted_sessions', 0)
     target['dropped_requests'] += source.get('dropped_requests', 0)
     target['recent_requests'].sort(key=lambda request: request.get('sequence', 0))
+    return offset
+
+
+SEGMENT_HEADER = 4
+SEGMENT_DIGEST = 32
+SEGMENT_BYTES = 8 << 20
+
+
+def _segmented(stats):
+    path = Path(str(stats) + '.segments')
+    if not path.is_dir() or path.is_symlink():
+        raise ProviderError('invalid_profile_history')
+    info = path.stat()
+    if info.st_mode & 0o077:
+        raise ProviderError('invalid_profile_history')
+    return path
+
+
+def _segment_files(directory):
+    files = []
+    for entry in directory.iterdir():
+        if entry.is_dir() or entry.is_symlink():
+            raise ProviderError('invalid_profile_history')
+        name = entry.name
+        if len(name) != 24 or not name.endswith('.log') or not name[:20].isdigit():
+            raise ProviderError('invalid_profile_history')
+        info = entry.stat()
+        if info.st_mode & 0o077:
+            raise ProviderError('invalid_profile_history')
+        files.append((int(name[:20]), entry))
+    files.sort(key=lambda item: item[0])
+    return files
+
+
+def _write_segment_frame(file, payload):
+    digest = hashlib.sha256(payload).digest()
+    frame = struct.pack('>I', len(payload)) + payload + digest
+    view = memoryview(frame)
+    while view:
+        written = os.write(file, view)
+        view = view[written:]
+
+
+def _valid_segment_end(file, size):
+    offset = 0
+    while offset < size:
+        if size - offset < SEGMENT_HEADER:
+            break
+        header = os.pread(file, SEGMENT_HEADER, offset)
+        if len(header) != SEGMENT_HEADER:
+            break
+        length = struct.unpack('>I', header)[0]
+        if length > 64 << 20:
+            raise ProviderError('invalid_profile_history')
+        end = offset + SEGMENT_HEADER + length + SEGMENT_DIGEST
+        if end > size:
+            break
+        payload = os.pread(file, length, offset + SEGMENT_HEADER)
+        digest = os.pread(file, SEGMENT_DIGEST, offset + SEGMENT_HEADER + length)
+        if len(payload) != length or digest != hashlib.sha256(payload).digest():
+            if end == size:
+                break
+            raise ProviderError('invalid_profile_history')
+        offset = end
+    return offset
+
+
+def _append_segmented_events(stats, events):
+    directory = _segmented(stats)
+    files = _segment_files(directory)
+    if not files:
+        raise ProviderError('invalid_profile_history')
+    segment, path = files[-1]
+    file = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+    try:
+        size = os.fstat(file).st_size
+        valid = _valid_segment_end(file, size)
+        if valid != size:
+            os.ftruncate(file, valid)
+            os.fsync(file)
+            size = valid
+        os.lseek(file, size, os.SEEK_SET)
+        for event in events:
+            payload = json.dumps(event, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
+            frame_size = SEGMENT_HEADER + len(payload) + SEGMENT_DIGEST
+            if size > 0 and size + frame_size > SEGMENT_BYTES:
+                os.fsync(file)
+                os.close(file)
+                file = None
+                segment += 1
+                path = directory / f'{segment:020d}.log'
+                file = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                dir_fd = os.open(directory, os.O_RDONLY)
+                try:
+                    os.fsync(dir_fd)
+                finally:
+                    os.close(dir_fd)
+                size = 0
+            _write_segment_frame(file, payload)
+            size += frame_size
+        if file is not None:
+            os.fsync(file)
+    finally:
+        if file is not None:
+            os.close(file)
+
+
+def _manifest_snapshot(manifest):
+    if manifest.get('version') != 1 or not isinstance(manifest.get('sessions'), list):
+        raise ProviderError('invalid_profile_history')
+    snapshot = copy.deepcopy({key: value for key, value in manifest.items()
+                              if key not in ('storage_version', 'sequence')})
+    snapshot.setdefault('recent_requests', [])
+    snapshot.setdefault('traffic', _empty_snapshot()['traffic'])
+    snapshot.setdefault('totals', {key: 0 for key in TOTAL_KEYS})
+    snapshot.setdefault('host_totals', {})
+    return snapshot
+
+
+def _merge_segmented(stats, target_manifest, source, source_host):
+    merged = _manifest_snapshot(target_manifest)
+    target_sequence = target_manifest.get('sequence')
+    if type(target_sequence) is not int or target_sequence < 0:
+        target_sequence = _max_sequence(merged)
+    offset = merge_snapshot(merged, source, source_host, offset=target_sequence)
+    requests = merged.get('recent_requests', [])
+    if not isinstance(requests, list):
+        raise ProviderError('invalid_profile_history')
+    new_sequence = max(target_sequence, _max_sequence(merged))
+    merged['recent_requests'] = []
+    merged['session_limit'] = 0
+    merged['request_limit'] = 0
+    merged['traffic']['hourly']['retention_seconds'] = 0
+    merged['traffic']['daily']['retention_seconds'] = 0
+    merged['persistent'] = True
+    merged['persistence_error'] = False
+    events = [{'kind': 'merge', 'merge': merged}]
+    for request in requests:
+        events.append({'kind': 'request', 'request': request})
+    _append_segmented_events(stats, events)
+    updated = {'storage_version': 2, 'sequence': new_sequence}
+    updated.update({key: value for key, value in merged.items() if key != 'recent_requests'})
+    updated['recent_requests'] = []
+    _write_private_json(stats, updated)
     return offset
 
 
@@ -327,10 +474,12 @@ def ensure_shared_history(project, config, host, report=print):
     stats.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(stats.parent, 0o700)
     target = _empty_snapshot()
+    segmented = False
     if stats.exists() or stats.is_symlink():
         target = _open_private_json(stats)
         if not isinstance(target, dict):
             raise ProviderError('invalid_profile_history')
+        segmented = target.get('storage_version') == 2
         target.setdefault('host_totals', {})
         target.setdefault('sessions', [])
         target.setdefault('recent_requests', [])
@@ -344,20 +493,28 @@ def ensure_shared_history(project, config, host, report=print):
         source = _open_private_json(stats_file)
         if not isinstance(source, dict):
             raise ProviderError('invalid_profile_history')
-        offset = merge_snapshot(target, source, source_host)
+        if segmented:
+            offset = _merge_segmented(stats, target, source, source_host)
+            updated = _open_private_json(stats)
+            if not isinstance(updated, dict):
+                raise ProviderError('invalid_profile_history')
+            target = updated
+        else:
+            offset = merge_snapshot(target, source, source_host)
         imported = _merge_captures(capture_dir, captures, offset)
         stamp = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
         archived = stats_file.with_name(stats_file.name + f'.merged-{stamp}')
         if not archived.exists():
             os.replace(stats_file, archived)
         report(f'Imported {source_host} history and {imported} capture(s)')
-    target['session_limit'] = 0
-    target['request_limit'] = 0
-    target['traffic']['hourly']['retention_seconds'] = 0
-    target['traffic']['daily']['retention_seconds'] = 0
-    target['persistent'] = True
-    target['persistence_error'] = False
-    _write_private_json(stats, target)
+    if not segmented:
+        target['session_limit'] = 0
+        target['request_limit'] = 0
+        target['traffic']['hourly']['retention_seconds'] = 0
+        target['traffic']['daily']['retention_seconds'] = 0
+        target['persistent'] = True
+        target['persistence_error'] = False
+        _write_private_json(stats, target)
     return True
 
 

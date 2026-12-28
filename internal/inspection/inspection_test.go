@@ -35,6 +35,60 @@ func openTestStore(t *testing.T, config Config) *Store {
 	return s
 }
 
+func storedFiles(t *testing.T, root string) []string {
+	t.Helper()
+	var result []string
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if path == root || entry.Name() == ".lock" {
+			return nil
+		}
+		if entry.IsDir() {
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			if info.Mode().Perm() != 0700 {
+				t.Fatalf("store directory is not private: %s %o", path, info.Mode().Perm())
+			}
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
+			t.Fatalf("store file is not private: %s %o", path, info.Mode().Perm())
+		}
+		result = append(result, path)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+func packFile(t *testing.T, s *Store, index int) string {
+	t.Helper()
+	entries, err := os.ReadDir(s.packPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var files []string
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			files = append(files, filepath.Join(s.packPath(), entry.Name()))
+		}
+	}
+	if index >= len(files) {
+		t.Fatalf("missing pack file %d: %v", index, files)
+	}
+	return files[index]
+}
+
 func inspect(t *testing.T, s *Store, suffix string, want int, target any) []byte {
 	t.Helper()
 	w := httptest.NewRecorder()
@@ -101,12 +155,7 @@ func TestBodyInventoryAndPagingAreActualByteEvidence(t *testing.T) {
 	if got := inspect(t, s, c.ID()+"/artifacts/body/download", 200, nil); !bytes.Equal(got, body) {
 		t.Fatal("download was not byte exact")
 	}
-	for _, name := range []string{"body.bin", "capture.json"} {
-		info, err := os.Stat(filepath.Join(s.config.Dir, c.ID(), name))
-		if err != nil || info.Mode().Perm() != 0600 {
-			t.Fatalf("capture file not private: %s %v", name, err)
-		}
-	}
+	storedFiles(t, s.config.Dir)
 }
 
 func TestEncodedPayloadCompressionAndCredentialProjection(t *testing.T) {
@@ -141,15 +190,11 @@ func TestEncodedPayloadCompressionAndCredentialProjection(t *testing.T) {
 	c.EndAttempt(index, 200, "response_read")
 	c.Finish(transfer.Stats{RequestBodyBytesSent: int64(len(forward) + 7)}, "completed")
 	s.flush()
-	tree, err := os.ReadDir(filepath.Join(s.config.Dir, c.ID()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, file := range tree {
-		data, _ := os.ReadFile(filepath.Join(s.config.Dir, c.ID(), file.Name()))
+	for _, file := range storedFiles(t, s.config.Dir) {
+		data, _ := os.ReadFile(file)
 		for _, secret := range []string{"provider-secret", "custom-secret", "private-target", "secret=query"} {
 			if bytes.Contains(data, []byte(secret)) {
-				t.Fatalf("credential/URL retained in %s: %s", file.Name(), secret)
+				t.Fatalf("credential/URL retained in %s: %s", file, secret)
 			}
 		}
 	}
@@ -177,9 +222,8 @@ func TestUnknownOperationRetainsLengthsButNoPayload(t *testing.T) {
 	if len(d.Attempts) != 1 || d.Attempts[0].Payload != nil || d.Attempts[0].PreparedBytes != int64(len(secret)) || d.Attempts[0].ConsumedBytes != 7 {
 		t.Fatalf("unknown operation evidence was not length-only: %+v", d.Attempts)
 	}
-	files, _ := os.ReadDir(filepath.Join(s.config.Dir, c.ID()))
-	for _, file := range files {
-		data, _ := os.ReadFile(filepath.Join(s.config.Dir, c.ID(), file.Name()))
+	for _, file := range storedFiles(t, s.config.Dir) {
+		data, _ := os.ReadFile(file)
 		if bytes.Contains(data, []byte("provider-secret")) {
 			t.Fatal("unknown operation payload reached disk")
 		}
@@ -211,10 +255,9 @@ func TestQuotaKeepsContiguousPrefixAndSurvivesRestart(t *testing.T) {
 	if !bytes.Equal(retained, body[:a.CapturedBytes]) {
 		t.Fatal("capture is not a contiguous source prefix")
 	}
-	files, _ := os.ReadDir(filepath.Join(dir, c.ID()))
 	var diskBytes int64
-	for _, f := range files {
-		info, _ := f.Info()
+	for _, path := range storedFiles(t, dir) {
+		info, _ := os.Stat(path)
 		diskBytes += info.Size()
 	}
 	if diskBytes > config.MaxCaptureBytes {
@@ -231,8 +274,8 @@ func TestShortArtifactAfterCrashIsClampedAndLabeled(t *testing.T) {
 	_, _ = io.Copy(io.Discard, ObserveBody(WithCapture(context.Background(), c), bytes.NewReader(body)))
 	c.Finish(transfer.Stats{BodyBytes: int64(len(body))}, "completed")
 	s.Close()
-	path := filepath.Join(dir, c.ID(), "body.bin")
-	if err := os.Truncate(path, 7); err != nil {
+	path := packFile(t, s, 0)
+	if err := os.Truncate(path, 0); err != nil {
 		t.Fatal(err)
 	}
 	s2 := openTestStore(t, config)
@@ -241,11 +284,11 @@ func TestShortArtifactAfterCrashIsClampedAndLabeled(t *testing.T) {
 		t.Fatal("clamped capture was discarded")
 	}
 	a := restored.snapshot().Body
-	if a.CapturedBytes != 7 || !a.Truncated || !a.WriteError || !restored.snapshot().StorageError {
+	if a.CapturedBytes != 0 || !a.Truncated || !a.WriteError || !restored.snapshot().StorageError {
 		t.Fatalf("short artifact was still claimed complete: %+v", a)
 	}
-	if data := inspect(t, s2, c.ID()+"/artifacts/body/download", 200, nil); string(data) != string(body[:7]) {
-		t.Fatal("short artifact did not expose exactly its retained prefix")
+	if data := inspect(t, s2, c.ID()+"/artifacts/body/download", 200, nil); len(data) != 0 {
+		t.Fatal("short artifact exposed missing bytes")
 	}
 }
 
@@ -361,11 +404,12 @@ func TestCaptureDirectoryLockPermissionsAndSymlinks(t *testing.T) {
 	c := s.Begin("request-evidence-0006", 6, "")
 	_, _ = io.Copy(io.Discard, ObserveBody(WithCapture(context.Background(), c), strings.NewReader("content")))
 	c.Finish(transfer.Stats{}, "completed")
-	path := filepath.Join(dir, c.ID(), "body.bin")
+	path := packFile(t, s, 0)
+	entries, _ := os.ReadDir(s.metaPath())
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(dir, c.ID(), "capture.json"), path); err != nil {
+	if err := os.Symlink(filepath.Join(s.metaPath(), entries[0].Name()), path); err != nil {
 		t.Fatal(err)
 	}
 	inspect(t, s, c.ID()+"/artifacts/body", 409, nil)
@@ -395,17 +439,13 @@ func TestConcurrentEvidenceAndStorageFailureDoNotChangeSource(t *testing.T) {
 	if len(c.snapshot().Attempts) != 12 {
 		t.Fatal("concurrent attempts mixed")
 	}
-	// A non-file at the body path simulates an artifact write error without
-	// relying on root/non-root permission differences in CI.
-	if err := os.Mkdir(filepath.Join(s.config.Dir, c.ID(), "body.bin"), 0700); err != nil {
-		t.Fatal(err)
-	}
+	s.packMu.Lock()
+	_ = s.pack.Close()
+	s.packMu.Unlock()
 	got, err := io.ReadAll(ObserveBody(WithCapture(context.Background(), c), strings.NewReader("unchanged")))
 	if err != nil || string(got) != "unchanged" || !c.snapshot().Body.WriteError {
 		t.Fatal("capture failure changed source or was hidden")
 	}
-	// Remove only the directory created above so retention sees normal files.
-	_ = os.Remove(filepath.Join(s.config.Dir, c.ID(), "body.bin"))
 	c.Finish(transfer.Stats{}, "completed")
 }
 
@@ -430,5 +470,124 @@ func TestIncompleteAndEmptyBodiesAreNotInvented(t *testing.T) {
 	}
 	if data := inspect(t, s, empty.ID()+"/artifacts/body/download", 200, nil); len(data) != 0 {
 		t.Fatal("empty body was replaced")
+	}
+}
+
+func TestLegacyCaptureDirectoryMigratesIntoPackedStore(t *testing.T) {
+	root := t.TempDir()
+	id := strings.Repeat("c", 32)
+	dir := filepath.Join(root, id)
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	body := []byte("legacy captured request body")
+	now := time.Now().UTC()
+	trace := Trace{
+		Version: 1, ID: id, RequestID: "legacy-request-0001", Sequence: 5, StartedAt: now, FinishedAt: &now, State: "completed",
+		Body:   Artifact{ID: "body", Representation: "captured", ContentType: "text/plain", Encoding: "identity", SourceBytes: int64(len(body)), CapturedBytes: int64(len(body)), SHA256: protocol.Sum(body), Complete: true},
+		Chunks: []Chunk{}, Inventories: []Inventory{}, Attempts: []Attempt{},
+	}
+	metadata, err := json.Marshal(trace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "capture.json"), metadata, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "body.bin"), body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := openTestStore(t, Config{Dir: root})
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("legacy capture directory was not migrated: %v", err)
+	}
+	if data := inspect(t, s, id+"/artifacts/body/download", 200, nil); !bytes.Equal(data, body) {
+		t.Fatal("migrated body bytes changed")
+	}
+	if status := s.Status(); status.Captures != 1 || status.UsedBytes <= 0 {
+		t.Fatalf("migrated status wrong: %+v", status)
+	}
+	storedFiles(t, root)
+	s.Close()
+	reopened := openTestStore(t, Config{Dir: root})
+	if data := inspect(t, reopened, id+"/artifacts/body/download", 200, nil); !bytes.Equal(data, body) {
+		t.Fatal("migrated capture did not survive restart")
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		switch entry.Name() {
+		case ".lock", "meta", "packs":
+		default:
+			t.Fatalf("unexpected root entry after migration: %s", entry.Name())
+		}
+	}
+}
+
+func TestTornMetadataTailIsIgnoredAndCaptureSurvives(t *testing.T) {
+	dir := t.TempDir()
+	s := openTestStore(t, Config{Dir: dir})
+	c := s.Begin("request-evidence-0100", 100, "text/plain")
+	body := []byte("persistent metadata tail")
+	if _, err := io.Copy(io.Discard, ObserveBody(WithCapture(context.Background(), c), bytes.NewReader(body))); err != nil {
+		t.Fatal(err)
+	}
+	c.Finish(transfer.Stats{BodyBytes: int64(len(body))}, "completed")
+	s.Close()
+	entries, err := os.ReadDir(filepath.Join(dir, metaDirectory))
+	if err != nil || len(entries) == 0 {
+		t.Fatalf("missing metadata segments: %v", err)
+	}
+	last := filepath.Join(dir, metaDirectory, entries[len(entries)-1].Name())
+	f, err := os.OpenFile(last, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write([]byte{0, 0, 1, 0, '{', '"'}); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	reopened := openTestStore(t, Config{Dir: dir})
+	if data := inspect(t, reopened, c.ID()+"/artifacts/body/download", 200, nil); !bytes.Equal(data, body) {
+		t.Fatal("capture lost after torn metadata tail")
+	}
+	next := reopened.Begin("request-evidence-0101", 101, "text/plain")
+	next.Finish(transfer.Stats{}, "completed")
+	reopened.Close()
+	again := openTestStore(t, Config{Dir: dir})
+	if status := again.Status(); status.Captures != 2 {
+		t.Fatalf("capture after metadata recovery was not durable: %+v", status)
+	}
+}
+
+func TestManyCapturesUseBoundedSegmentFiles(t *testing.T) {
+	dir := t.TempDir()
+	s := openTestStore(t, Config{Dir: dir})
+	for i := 0; i < 20; i++ {
+		c := s.Begin("request-evidence-0200", uint64(200+i), "application/octet-stream")
+		_, _ = io.Copy(io.Discard, ObserveBody(WithCapture(context.Background(), c), strings.NewReader("small body")))
+		c.Finish(transfer.Stats{BodyBytes: 10}, "completed")
+	}
+	if status := s.Status(); status.Captures != 20 {
+		t.Fatalf("wrong capture count: %+v", status)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		switch entry.Name() {
+		case ".lock", "meta", "packs":
+		default:
+			t.Fatalf("per-capture directory created: %s", entry.Name())
+		}
+	}
+	storedFiles(t, dir)
+	s.Close()
+	reopened := openTestStore(t, Config{Dir: dir})
+	if status := reopened.Status(); status.Captures != 20 {
+		t.Fatalf("captures lost on restart: %+v", status)
 	}
 }

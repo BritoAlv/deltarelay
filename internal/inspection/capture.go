@@ -7,13 +7,10 @@ import (
 	"encoding/json"
 	"hash"
 	"io"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"deltarelay/internal/protocol"
@@ -24,6 +21,7 @@ type Capture struct {
 	mu            sync.Mutex
 	store         *Store
 	data          Trace
+	extents       map[string][]artifactExtent
 	bodyHash      hash.Hash
 	references    int
 	revision      uint64
@@ -63,27 +61,29 @@ func (c *Capture) appendArtifact(a *Artifact, data []byte) {
 	if a.Truncated || a.WriteError || len(data) == 0 {
 		return
 	}
-	n := c.store.reserve(c.data.ID, int64(len(data)))
+	n := c.store.reserveArtifact(c.data.ID, int64(len(data)))
 	if n < int64(len(data)) {
 		a.Truncated = true
 	}
 	if n == 0 {
 		return
 	}
-	f, err := os.OpenFile(filepath.Join(c.store.config.Dir, c.data.ID, a.ID+".bin"), os.O_CREATE|os.O_WRONLY|os.O_APPEND|syscall.O_NOFOLLOW, 0600)
-	if err == nil {
-		var written int
-		written, err = f.Write(data[:n])
-		a.CapturedBytes += int64(written)
-		closeErr := f.Close()
-		if err == nil {
-			err = closeErr
-		}
-	}
+	position, err := c.store.writePack(data[:n])
 	if err != nil {
+		c.store.rollbackArtifact(c.data.ID, n)
 		a.WriteError = true
 		c.data.StorageError = true
 		c.store.failed.Store(true)
+		return
+	}
+	c.extents[a.ID] = append(c.extents[a.ID], artifactExtent{Segment: position.Segment, Offset: position.Offset, Length: int64(n), Start: a.CapturedBytes})
+	a.CapturedBytes += int64(n)
+}
+
+func (c *Capture) changed() {
+	c.revision++
+	if c.store != nil {
+		c.store.markDirty(c.data.ID)
 	}
 }
 
@@ -116,7 +116,7 @@ func (r *bodyReader) Read(p []byte) (int, error) {
 		c.data.Body.Complete = true
 		c.data.Body.SHA256 = hex.EncodeToString(c.bodyHash.Sum(nil))
 	}
-	c.revision++
+	c.changed()
 	return n, err
 }
 
@@ -128,12 +128,12 @@ func (c *Capture) Chunk(chunk protocol.Chunk, offset int64) {
 	defer c.mu.Unlock()
 	if len(c.data.Chunks) >= protocol.DefaultMaxChunks || c.references >= maxReferences {
 		c.data.DroppedEvents++
-		c.revision++
+		c.changed()
 		return
 	}
 	c.data.Chunks = append(c.data.Chunks, Chunk{Index: len(c.data.Chunks), Offset: offset, Hash: chunk.Hash, Size: chunk.Size})
 	c.references++
-	c.revision++
+	c.changed()
 }
 
 // Inventory is called only after the client validates the actual relay reply.
@@ -146,12 +146,12 @@ func (c *Capture) Inventory(kind, stateID string, scope, missing []protocol.Chun
 	defer c.mu.Unlock()
 	if len(c.data.Inventories) >= maxEvents || c.references+len(scope)+len(missing) > maxReferences {
 		c.data.DroppedEvents++
-		c.revision++
+		c.changed()
 		return
 	}
 	c.data.Inventories = append(c.data.Inventories, Inventory{Index: len(c.data.Inventories), Kind: kind, ObservedAt: time.Now().UTC(), StateID: stateID, Scope: append([]protocol.Chunk(nil), scope...), Missing: append([]protocol.Chunk{}, missing...)})
 	c.references += len(scope) + len(missing)
-	c.revision++
+	c.changed()
 }
 
 func attemptArtifact(index int) string { return "attempt-" + strconv.Itoa(index) }
@@ -169,7 +169,7 @@ func (c *Capture) BeginAttempt(ctx context.Context, operation, method, path, con
 	chunks, _ := ctx.Value(chunksKey{}).([]protocol.Chunk)
 	if len(c.data.Attempts) >= maxEvents || c.references+len(chunks) > maxReferences {
 		c.data.DroppedEvents++
-		c.revision++
+		c.changed()
 		return -1
 	}
 	index := len(c.data.Attempts)
@@ -217,7 +217,7 @@ func (c *Capture) BeginAttempt(ctx context.Context, operation, method, path, con
 	}
 	c.data.Attempts = append(c.data.Attempts, a)
 	c.references += len(chunks)
-	c.revision++
+	c.changed()
 	return index
 }
 
@@ -228,7 +228,7 @@ func (c *Capture) Consume(index int, n int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.data.Attempts[index].ConsumedBytes += int64(n)
-	c.revision++
+	c.changed()
 }
 
 // RefineOutcome changes a successful HTTP-attempt outcome only when its response
@@ -241,7 +241,7 @@ func (c *Capture) RefineOutcome(index int, outcome string) {
 	defer c.mu.Unlock()
 	if index < len(c.data.Attempts) && c.data.Attempts[index].Outcome == "response_ok" {
 		c.data.Attempts[index].Outcome = outcome
-		c.revision++
+		c.changed()
 	}
 }
 
@@ -254,7 +254,7 @@ func (c *Capture) EndAttempt(index, status int, outcome string) {
 	now := time.Now().UTC()
 	a := &c.data.Attempts[index]
 	a.FinishedAt, a.Status, a.Outcome = &now, status, outcome
-	c.revision++
+	c.changed()
 }
 
 // AckBatch marks only the successful HTTP attempt whose decoded acknowledgment
@@ -267,7 +267,7 @@ func (c *Capture) AckBatch(index int) {
 	defer c.mu.Unlock()
 	if index < len(c.data.Attempts) {
 		c.data.Attempts[index].AcknowledgmentOK = true
-		c.revision++
+		c.changed()
 	}
 }
 
@@ -278,13 +278,16 @@ func (c *Capture) Finish(stats transfer.Stats, state string) {
 	c.mu.Lock()
 	now := time.Now().UTC()
 	c.data.Transfer, c.data.State, c.data.FinishedAt = stats, state, &now
-	c.revision++
-	c.mu.Unlock()
-	c.store.mu.Lock()
-	if e := c.store.entries[c.data.ID]; e != nil {
-		e.active = false
+	c.changed()
+	if c.store != nil {
+		c.store.mu.Lock()
+		if e := c.store.entries[c.data.ID]; e != nil {
+			e.active = false
+			c.store.dirty[c.data.ID] = true
+		}
+		c.store.mu.Unlock()
 	}
-	c.store.mu.Unlock()
+	c.mu.Unlock()
 }
 
 func (c *Capture) snapshot() Trace {

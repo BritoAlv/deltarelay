@@ -60,11 +60,19 @@ type HistoryHealth struct {
 func (r *Recorder) HealthSnapshot() (HistoryHealth, []Request) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	known := providerObservations{latest: make(map[string]Request)}
-	for _, request := range r.data.RecentRequests {
-		known.add(request)
+	var requests []Request
+	for sequence := range r.active {
+		if index, ok := r.requests[sequence]; ok {
+			requests = append(requests, r.data.RecentRequests[index])
+		}
 	}
-	return HistoryHealth{Host: r.host, Persistent: r.path != "", PersistenceError: r.data.PersistenceError}, known.requests()
+	for _, sequence := range r.latest {
+		if index, ok := r.requests[sequence]; ok {
+			requests = append(requests, r.data.RecentRequests[index])
+		}
+	}
+	sort.Slice(requests, func(i, j int) bool { return requests[i].Sequence < requests[j].Sequence })
+	return HistoryHealth{Host: r.host, Persistent: r.path != "", PersistenceError: r.data.PersistenceError}, requests
 }
 
 type providerObservations struct {
@@ -231,16 +239,26 @@ func (r *Recorder) Requests(session, host string, before uint64, limit int) Requ
 		limit = 50
 	}
 	page := RequestPage{Requests: []Request{}}
-	for _, request := range r.data.RecentRequests {
-		if request.SessionID != session || host != "" && request.Host != host {
+	indices := r.sessionRequests[session]
+	if len(indices) == 0 && len(r.data.RecentRequests) > 0 {
+		for index := range r.data.RecentRequests {
+			if r.data.RecentRequests[index].SessionID == session {
+				indices = append(indices, index)
+			}
+		}
+	}
+	for _, requestIndex := range indices {
+		if requestIndex < 0 || requestIndex >= len(r.data.RecentRequests) {
+			continue
+		}
+		request := r.data.RecentRequests[requestIndex]
+		if host != "" && request.Host != host {
 			continue
 		}
 		page.Total++
 		if before != 0 && request.Sequence >= before {
 			continue
 		}
-		// History is usually sequence ordered, but persisted histories need not
-		// be. Keep only the largest limit+1 sequences without copying all rows.
 		index := sort.Search(len(page.Requests), func(i int) bool { return page.Requests[i].Sequence < request.Sequence })
 		if index > limit {
 			continue
