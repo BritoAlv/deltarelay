@@ -502,9 +502,15 @@ local dashboard port. Do not publish it through a public proxy or public port
 forward. Session IDs, OpenCode titles, timing, project labels, and provider names
 are still private local metadata.
 
-History uses a mode-600, atomic JSON snapshot with a single-writer file lock:
+History uses a mode-600 JSON manifest at `--stats-file` with a single-writer
+lock, plus private append-only framed segments in `<stats-file>.segments/`.
+Immutable request events are appended incrementally instead of rewriting the
+whole history on every update; the small manifest is replaced atomically on
+clean shutdown and records lifetime totals, sessions, traffic, and the request
+sequence watermark. The gateway automatically migrates an older monolithic JSON
+snapshot on first start, keeping the original file as a `.legacy` backup.
 
-- One shared history file accumulates every host profile. Each session, request,
+- One shared history accumulates every host profile. Each session, request,
   and traffic bucket is labelled with the host that carried it (`--history-host`,
   set by the supervisor for the active profile), so switching hosts does not
   reset the dashboard. Per-host totals are preserved independently. The header
@@ -552,17 +558,24 @@ History uses a mode-600, atomic JSON snapshot with a single-writer file lock:
   recent requests update synchronously. An abrupt crash can lose roughly the
   last second of retained statistics; provider responses and dispatch claims are
   separate durable data and are not affected.
-- A failed write is retried on the next interval with the newest snapshot and
-  sets the visible `persistence_error` status. Gateway shutdown performs one
-  final flush, waiting at most five seconds, and then releases the single-writer
-  lock.
-- One gateway owns each statistics file. Keep different deployments' histories
-  separate. Back up/rename an existing history while its gateway is stopped if
-  intentionally starting a new history; do not edit it while the gateway runs.
-- Captured evidence is independent of the statistics file. By default it is
-  kept indefinitely: capture count, total bytes, per-request bytes, and age are
-  unlimited. Operators can still opt into bounds with
-  `--capture-max-requests`, `--capture-max-bytes`,
+- A failed append is retried on the next interval with the pending events and
+  sets the visible `persistence_error` status. Gateway shutdown appends pending
+  events, replaces the manifest, waits at most five seconds, and then releases
+  the single-writer lock.
+- One gateway owns each statistics file and its segment directory. Keep
+  different deployments' histories separate. Back up/rename an existing history
+  while its gateway is stopped if intentionally starting a new history; do not
+  edit it while the gateway runs. Segment files are checksummed: an incomplete
+  final frame from a crash is ignored and truncated on the next open, while
+  corruption in completed history fails startup.
+- Captured evidence is independent of the statistics file and uses private
+  `meta/` and `packs/` segment directories inside `--capture-dir`. Append-only
+  metadata records and packed artifact extents replace per-capture directories
+  and rewritten `capture.json` files; legacy capture directories are migrated
+  automatically on startup and left intact until their replacement is verified.
+  By default evidence is kept indefinitely: capture count, total bytes,
+  per-request bytes, and age are unlimited. Operators can still opt into bounds
+  with `--capture-max-requests`, `--capture-max-bytes`,
   `--capture-max-request-bytes`, and `--capture-max-age`; `0` means unlimited.
   The directory and files are private (`0700`/`0600`), symlinks are refused, one
   gateway owns the directory, and unexpected entries or malformed capture

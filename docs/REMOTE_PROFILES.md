@@ -12,7 +12,7 @@ outside Git and never commit tokens, identity pins, captures, or host names.
 ```text
 .runtime/
   local-profile/                  # shared local profile: OpenCode, frontends, control
-    dashboard-stats.json          # one host-labelled dashboard history
+    dashboard-stats.json          # shared history manifest (+ .segments/)
     captures/                     # request evidence for every host
     openchamber/                  # optional OpenChamber app/desktop state
   current -> remote-hosts/alpha   # active remote computer

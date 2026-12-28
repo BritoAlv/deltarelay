@@ -7,14 +7,22 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"sync"
 	"testing"
 
 	"deltarelay/internal/client"
 	"deltarelay/internal/inspection"
 )
+
+func captureArtifact(t *testing.T, s *inspection.Store, id, artifact string) []byte {
+	t.Helper()
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest("GET", "/inspection/"+id+"/artifacts/"+artifact+"/download", nil))
+	if w.Code != 200 {
+		t.Fatalf("capture artifact unavailable: %d %s", w.Code, w.Body.String())
+	}
+	return w.Body.Bytes()
+}
 
 func captureDetail(t *testing.T, s *inspection.Store, id string) inspection.Detail {
 	t.Helper()
@@ -73,9 +81,9 @@ func TestCapturedAttemptsMatchActualRelayBodies(t *testing.T) {
 		}
 		var total int64
 		for i, attempt := range detail.Attempts {
-			stored, err := os.ReadFile(filepath.Join(dir, capture.ID(), attempt.Payload.ID+".bin"))
-			if err != nil || !bytes.Equal(stored, received[i]) {
-				t.Fatalf("attempt %d bytes differ from actual relay input: %v", i, err)
+			stored := captureArtifact(t, s, capture.ID(), attempt.Payload.ID)
+			if !bytes.Equal(stored, received[i]) {
+				t.Fatalf("attempt %d bytes differ from actual relay input", i)
 			}
 			if attempt.ConsumedBytes != int64(len(received[i])) || attempt.PreparedBytes != int64(len(received[i])) {
 				t.Fatal("consumed/prepared lengths not observed")

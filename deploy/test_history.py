@@ -292,3 +292,107 @@ class HistoryTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class SegmentedHistoryTest(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.project = Path(self.temporary.name)
+        self.local = self.project / '.runtime' / 'local'
+        self.local.mkdir(parents=True, mode=0o700)
+        os.chmod(self.local, 0o700)
+        self.profiles = self.project / '.runtime' / 'remote-hosts'
+        self.profiles.mkdir(parents=True, mode=0o700)
+        os.chmod(self.profiles, 0o700)
+
+    def write_private(self, path, value):
+        path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+        os.chmod(path.parent, 0o700)
+        path.write_text(json.dumps(value))
+        os.chmod(path, 0o600)
+
+    def profile(self, name, value, captures=()):
+        path = self.profiles / name
+        path.mkdir(mode=0o700)
+        self.write_private(path / 'stats.json', value)
+        capture_root = path / 'captures'
+        capture_root.mkdir(mode=0o700)
+        for ident, sequence in captures:
+            directory = capture_root / ident
+            directory.mkdir(mode=0o700)
+            trace = {'version': 1, 'id': ident, 'request_id': 'request-' + ident, 'sequence': sequence,
+                     'started_at': '2026-10-28T00:00:00Z', 'state': 'completed'}
+            self.write_private(directory / 'capture.json', trace)
+        return path
+
+    def segmented_manifest(self):
+        manifest = snapshot('local', sessions=[session('local', 'ses_local')],
+                            requests=[request('local', 5, 'request-local', 'ses_local')])
+        manifest['recent_requests'] = []
+        manifest['persistent'] = True
+        manifest['session_limit'] = 0
+        manifest['request_limit'] = 0
+        manifest['accounting_version'] = 1
+        manifest['traffic']['hourly']['retention_seconds'] = 0
+        manifest['traffic']['daily']['retention_seconds'] = 0
+        return {'storage_version': 2, 'sequence': 5, **manifest}
+
+    def test_segmented_target_merges_requests_sessions_and_capture_offsets(self):
+        config = {
+            'version': 1, 'profile': str(self.local), 'relay_url': 'http://127.0.0.1:18787',
+            'gateway_url': 'http://127.0.0.1:18788', 'relay_token_file': str(self.local / 'relay.token'),
+            'local_token_file': str(self.local / 'local.token'),
+            'relay_state_file': str(self.local / 'state/relay-state.json'),
+            'remote': {'command': ['/bin/true'], 'config_file': str(self.local / 'provider.json')},
+            'components': {'gateway': {'command': [
+                '/bin/deltarelay', 'gateway', '--stats-file', str(self.local / 'dashboard-stats.json'),
+                '--capture-dir', str(self.local / 'captures')], 'pid_file': str(self.local / 'gateway.pid')}},
+        }
+        stats, captures = history.shared_paths(config)
+        stats.write_text(json.dumps(self.segmented_manifest()))
+        os.chmod(stats, 0o600)
+        segments = Path(str(stats) + '.segments')
+        segments.mkdir(mode=0o700)
+        base_payload = json.dumps({'kind': 'base', 'base': history._manifest_snapshot(self.segmented_manifest())},
+                                  separators=(',', ':')).encode()
+        segment_path = segments / ('0' * 20 + '.log')
+        fd = os.open(segment_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        history._write_segment_frame(fd, base_payload)
+        os.fsync(fd)
+        os.close(fd)
+        self.profile('beta', snapshot('beta', since='2026-10-29T00:00:00Z',
+                                      sessions=[session('beta', 'ses_beta')],
+                                      requests=[request('beta', 1, 'request-beta', 'ses_beta')]),
+                     captures=[('b' * 32, 1)])
+        with segment_path.open('ab') as tail:
+            tail.write(b'\x00\x00\x00\x50{')
+        report = []
+        self.assertTrue(history.ensure_shared_history(self.project, config, 'beta', report=report.append))
+        merged = json.loads(stats.read_text())
+        self.assertEqual(merged['storage_version'], 2)
+        self.assertEqual(merged['sequence'], 6)
+        self.assertEqual(merged['totals']['requests'], 2)
+        self.assertEqual(merged['host_totals']['local']['requests'], 1)
+        self.assertEqual(merged['host_totals']['beta']['requests'], 1)
+        self.assertEqual(len(merged['recent_requests']), 0)
+        self.assertEqual(merged['traffic']['hourly']['retention_seconds'], 0)
+        self.assertTrue((captures / ('b' * 32) / 'capture.json').is_file())
+        moved = json.loads((captures / ('b' * 32) / 'capture.json').read_text())
+        self.assertEqual(moved['sequence'], 6)
+        raw = segment_path.read_bytes()
+        offset = 0
+        events = []
+        while offset < len(raw):
+            length = int.from_bytes(raw[offset:offset + 4], 'big')
+            payload = raw[offset + 4:offset + 4 + length]
+            digest = raw[offset + 4 + length:offset + 4 + length + 32]
+            self.assertEqual(digest, __import__('hashlib').sha256(payload).digest())
+            events.append(json.loads(payload))
+            offset += 4 + length + 32
+        self.assertEqual(events[0]['kind'], 'base')
+        self.assertEqual(events[1]['kind'], 'merge')
+        self.assertEqual(events[2]['kind'], 'request')
+        self.assertEqual(events[2]['request']['sequence'], 6)
+        self.assertTrue(list((self.profiles / 'beta').glob('stats.json.merged-*')))
+        self.assertFalse((self.profiles / 'beta' / 'stats.json').exists())

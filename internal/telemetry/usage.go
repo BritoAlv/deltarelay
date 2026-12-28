@@ -14,14 +14,13 @@ func (r *Recorder) AttachAPIKey(sequence uint64, key *usage.Key) {
 	copy := *key
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for i := range r.data.RecentRequests {
-		if r.data.RecentRequests[i].Sequence == sequence {
-			r.data.RecentRequests[i].APIKey = &copy
-			r.revision++
-			r.markDirty()
-			return
-		}
+	index, ok := r.requests[sequence]
+	if !ok {
+		return
 	}
+	r.data.RecentRequests[index].APIKey = &copy
+	record := apiKeyRecord{Sequence: sequence, Key: copy}
+	r.enqueueEventLocked(logEvent{Kind: eventAPIKey, APIKey: &record})
 }
 
 // APIKeyAttribution reports which saved-credential identities already appear
@@ -65,6 +64,10 @@ func (r *Recorder) BackfillAPIKey(key usage.Key, upstream string) int {
 		}
 		copy := key
 		r.data.RecentRequests[i].APIKey = &copy
+		if r.path != "" {
+			record := apiKeyRecord{Sequence: r.data.RecentRequests[i].Sequence, Key: copy}
+			r.pending = append(r.pending, logEvent{Kind: eventAPIKey, APIKey: &record})
+		}
 		changed++
 	}
 	if changed > 0 {
@@ -80,14 +83,13 @@ func (r *Recorder) AttachUsage(sequence uint64, measurement usage.Measurement) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for i := range r.data.RecentRequests {
-		if r.data.RecentRequests[i].Sequence == sequence {
-			r.data.RecentRequests[i].Usage = &measurement
-			r.revision++
-			r.markDirty()
-			return
-		}
+	index, ok := r.requests[sequence]
+	if !ok {
+		return
 	}
+	r.data.RecentRequests[index].Usage = &measurement
+	record := usageRecord{Sequence: sequence, Measurement: measurement}
+	r.enqueueEventLocked(logEvent{Kind: eventUsage, Usage: &record})
 }
 
 // UsageQuery always uses local request start time, never last session activity
@@ -497,23 +499,42 @@ func (r *Recorder) FilteredRequests(query UsageQuery, before uint64, limit int) 
 		limit = 50
 	}
 	page := RequestPage{Requests: []Request{}}
-	for _, request := range r.data.RecentRequests {
+	add := func(request Request) {
 		if !query.Matches(request) {
-			continue
+			return
 		}
 		page.Total++
 		if before != 0 && request.Sequence >= before {
-			continue
+			return
 		}
 		index := sort.Search(len(page.Requests), func(i int) bool { return page.Requests[i].Sequence < request.Sequence })
 		if index > limit {
-			continue
+			return
 		}
 		page.Requests = append(page.Requests, Request{})
 		copy(page.Requests[index+1:], page.Requests[index:])
 		page.Requests[index] = request
 		if len(page.Requests) > limit+1 {
 			page.Requests = page.Requests[:limit+1]
+		}
+	}
+	if query.Session != nil {
+		if indices, ok := r.sessionRequests[*query.Session]; ok {
+			for _, index := range indices {
+				if index >= 0 && index < len(r.data.RecentRequests) {
+					add(r.data.RecentRequests[index])
+				}
+			}
+		} else {
+			for _, request := range r.data.RecentRequests {
+				if request.SessionID == *query.Session {
+					add(request)
+				}
+			}
+		}
+	} else {
+		for _, request := range r.data.RecentRequests {
+			add(request)
 		}
 	}
 	if len(page.Requests) > limit {

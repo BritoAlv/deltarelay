@@ -34,7 +34,8 @@ lifecycle ownership, and dependency direction. The normative relay contract is
 | `internal/client` | PC-side spooling, chunk inventory/upload, relay RPC attempts, retry policy, response resumption, checkpoints, and the offline cancellation outbox. |
 | `internal/upstream` | Destination allowlist matching, DNS/private-network rejection, header filtering, and the provider HTTP client. |
 | `internal/fsx` | Narrow filesystem mechanics: directory syncing, atomic replacement, JSON writes, and exclusive creation. Callers keep their own durability and overwrite policies. |
-| `internal/inspection` | Private request/attempt evidence capture, optional retention/quota accounting, crash checkpoints, and validated read-only inspection routes. |
+| `internal/segmentlog` | Private append-only segmented files with checksummed frames, rotation, torn-tail recovery, and exact-position reads. Callers own record schemas and retention policy. |
+| `internal/inspection` | Private request/attempt evidence capture in packed segments and metadata journals, optional retention/quota accounting, crash recovery, and validated read-only inspection routes. |
 | `internal/store` | Content-addressed chunk/body cache, verification, assembly, and cache quota accounting. |
 | `internal/journal` | Exclusive, durable provider-dispatch claims and replay refusal. |
 | `internal/mailbox` | Relay identity, request tombstones/status, checksummed response frames, retention, ACK/expiry reclamation, and response storage limits. |
@@ -42,7 +43,7 @@ lifecycle ownership, and dependency direction. The normative relay contract is
 | `internal/gateway` | Loopback OpenCode gateway authentication, provider proxying, request concurrency, metadata-only accounting, saved credential-label attribution, local numeric usage observation, and request capture attachment. |
 | `internal/usage` | Local-only extraction and normalization of provider token/context metadata from request and response bytes; never part of relay storage or the wire protocol. |
 | `internal/gate` | Attach-only frontend health gate shared by OpenChamber and Varro/VS Code: local `/livez` supervisor proof, local service/plugin checks for forwarded requests, full relay-aware `/healthz`, fail-closed 503 responses for local failures, and authenticated HTTP/SSE/WebSocket forwarding to the shared OpenCode service. It is a health/authorization shim, never a provider proxy or service owner. |
-| `internal/telemetry` | Bounded in-memory session/request history and its optional background persistence worker. |
+| `internal/telemetry` | Unlimited session/request history with incremental indexes and an optional append-only segmented persistence worker plus compact manifest. |
 | `internal/dashboard` | Local diagnostics proxy, static-asset serving, browser-origin protection, the narrow supervisor-control bridge, and optional local-only OpenCode session metadata for the measurement browser. |
 | `testdata/contracts` | Sanitized cross-language fixtures consumed by Go, Python, and TypeScript tests. |
 | `deploy/supervision` | Importable Python configuration, component lifecycle contracts, sanitized topology, observable state, process ownership, probes, network-change hints, incremental recovery coordination, persistent local state history, and control API. |
@@ -64,8 +65,8 @@ cmd/deltarelay
   ├── internal/gate ─> (standard library only)
   └── internal/dashboard ─> inspection
 
-internal/inspection ────> fsx, protocol, transfer
-internal/telemetry ─────> fsx, transfer
+internal/inspection ────> fsx, segmentlog, protocol, transfer
+internal/telemetry ─────> fsx, segmentlog, transfer, usage
 internal/store ─────────> fsx, protocol
 internal/journal ───────> fsx, protocol
 internal/mailbox ───────> fsx, protocol
