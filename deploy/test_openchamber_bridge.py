@@ -102,6 +102,38 @@ class RegistrationTest(BridgeTestCase):
         self.assertFalse(result.added)
         self.assertEqual(config.read_text(), before)
 
+    def test_registers_bridge_and_cards_compat_plugin(self):
+        self.plugin_dir = self.root / 'state/data/plugins/openchamber'
+        self.plugin_dir.mkdir(parents=True, exist_ok=True)
+        (self.plugin_dir / 'package.json').write_text('{"name":"openchamber"}')
+        (self.plugin_dir / 'index.js').write_text('export default {}\n')
+        config = self.write_config('{"theme": "light"}\n')
+        compat = bridge.materialize_cards_compat(self.root / 'state')
+        self.assertEqual(stat.S_IMODE(compat.stat().st_mode), 0o700)
+        for name in ('package.json', 'index.js'):
+            self.assertEqual(stat.S_IMODE((compat / name).stat().st_mode), 0o600)
+        self.assertIn('Symbol.for("openchamber.codemode.cards")', (compat / 'index.js').read_text())
+        self.assertIn('= true', (compat / 'index.js').read_text())
+        result = bridge.register_bridge_plugin(self.config_dir, self.plugin_dir, compat)
+        self.assertTrue(result.added)
+        specs, _ = self.top_level_plugins(config)
+        self.assertEqual(specs, [
+            str(compat.resolve()),
+            str(self.plugin_dir.resolve()),
+        ])
+        second = bridge.register_bridge_plugin(self.config_dir, self.plugin_dir, compat)
+        self.assertFalse(second.added)
+        self.assertEqual(len(self.top_level_plugins(config)[0]), 2)
+
+    def test_adds_compat_when_bridge_is_already_registered(self):
+        config = self.write_config(json.dumps({'plugins': [str(self.plugin_dir)]}))
+        compat = bridge.materialize_cards_compat(self.root / 'state')
+        result = bridge.register_bridge_plugin(self.config_dir, self.plugin_dir, compat)
+        self.assertTrue(result.added)
+        specs, _ = self.top_level_plugins(config)
+        self.assertIn(str(self.plugin_dir.resolve()), specs)
+        self.assertIn(str(compat.resolve()), specs)
+
     def test_deduplicates_object_entry_by_absolute_path(self):
         config = self.write_config(json.dumps({
             'plugins': [{'package': str(self.plugin_dir), 'options': {'x': 1}}],
@@ -355,7 +387,12 @@ class LauncherTest(BridgeTestCase):
         helper_log = (self.state / 'logs/bridge-registration.log').read_text()
         self.assertIn('registered', helper_log)
         specs, _ = self.top_level_plugins(self.config_file)
-        self.assertEqual(specs, [str((self.state / 'data/plugins/openchamber').resolve())])
+        expected = [
+            str((self.state / 'compat/openchamber-cards').resolve()),
+            str((self.state / 'data/plugins/openchamber').resolve()),
+        ]
+        self.assertEqual(specs, expected)
+        self.assertTrue((self.state / 'compat/openchamber-cards/index.js').is_file())
         mode = stat.S_IMODE(self.config_file.stat().st_mode)
         self.assertEqual(mode, 0o600)
 
