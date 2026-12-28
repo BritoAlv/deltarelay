@@ -134,10 +134,30 @@ Because production runs from `.release`, editing tracked source files does not
 affect the live services. The checkout is safe for development even while
 production is connected.
 
-Branching, worktree, verification and delivery steps are in the
-[development workflow](../DEVELOPMENT_WORKFLOW.md). Production's `.release` and
-`.runtime` stay in the main checkout; a feature worktree has its own ignored
-copies and cannot update the live release.
+To deliver changes, merge the feature branch into `dev`, push `dev`, merge `dev`
+into `main`, push `main`, and build the release from the main checkout on
+`main`:
+
+```sh
+git push origin dev
+git push backup dev
+
+git switch main
+git pull --ff-only origin main
+git merge --no-ff dev -m "merge: describe the change"
+git push origin main
+git push backup main
+
+make release
+# or, without the portable tarball:
+make release-local
+
+git switch dev
+```
+
+Production's `.release` and `.runtime` stay in the main checkout; a feature
+worktree has its own ignored copies and cannot update the live release. Both
+`origin` and the `backup` GitHub remote are push targets for delivery.
 
 Source mode remains available for debugging against the development profile:
 
