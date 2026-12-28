@@ -209,9 +209,6 @@ The launcher keeps all mutable state under the configured profile:
     runtime-bridge.json    current bridge owner and advertised tools
     plugins/openchamber/   materialized bridge plugin
     ...                    auth stores, device identity, other app data
-  compat/openchamber-cards/
-    package.json           DeltaRelay compatibility plugin for external OpenCode
-    index.js
   desktop/         OPENCHAMBER_DESKTOP_USER_DATA_DIR and --user-data-dir
     Cookies, Local Storage, caches, Electron profile
     logs/main.log          Electron main-process log
@@ -264,20 +261,11 @@ The launcher starts a detached helper before execing OpenChamber. The helper:
    owner process. A persistent OpenChamber server from an earlier window launch
    counts when its owner is still alive; a dead owner or stale plugin directory
    does not.
-2. Materializes the DeltaRelay `deltarelay-openchamber-cards` compatibility
-   plugin at `<state>/compat/openchamber-cards`. OpenChamber's bridge plugin
-   gates its card tools (`openchamber_render`, `openchamber_secret`, and others)
-   on `globalThis[Symbol.for("openchamber.codemode.cards")]`, which only
-   OpenChamber's bundled OpenCode server sets. The external shared OpenCode
-   server does not set it, so the compatibility plugin sets that single flag
-   before the bridge tools are built. It does not modify OpenChamber or its
-   plugin protocol.
-3. Adds the canonical compatibility plugin path followed by the bridge plugin
-   path to the shared config's V2 `plugins` array in OpenChamber's entry
-   format. It checks both legacy `plugin` and V2 `plugins` arrays for existing
-   paths, preserves unrelated settings, JSONC comments, and formatting, keeps
-   file mode/ownership, and writes atomically.
-4. Exits after logging success or a specific failure in
+2. Adds the canonical plugin directory to the shared config's V2 `plugins`
+   array in OpenChamber's entry format. It checks both legacy `plugin` and V2
+   `plugins` arrays for an existing path, preserves unrelated settings, JSONC
+   comments, and formatting, keeps file mode/ownership, and writes atomically.
+3. Exits after logging success or a specific failure in
    `<state>/logs/bridge-registration.log`.
 
 OpenChamber's `GET /api/config/external-opencode-plugin?directory=<workspace>`
@@ -285,6 +273,13 @@ then reports `inGlobalConfig: true`, `globalConfigPath` on the shared config,
 `delivery: "none"`, `bridgeActive: true`, and `loadedInDirectory: true`.
 OpenCode reloads the changed configuration through its normal watch/reload path;
 neither the launcher nor the helper starts or restarts the shared server.
+
+OpenChamber's card tools (`openchamber_render`, `openchamber_secret`, and other
+enabled card actions) are registered as direct OpenCode session tools in
+external mode. Call them directly, not inside a Code Mode `execute` script: the
+shared external OpenCode server does not provide the visible-chat-card context
+that OpenChamber's bundled server supplies, and the bridge rejects card calls
+from scripts.
 
 ## Start, focus, stop, and close
 
@@ -353,10 +348,8 @@ Expected evidence:
   server. It is not the gate and not a second OpenCode server.
 - `/livez` returns `{"alive":true,"version":1}`. `/healthz` reports the shared
   OpenCode service and plugin, and gateway readiness when used.
-- The shared config's `plugins` list contains the original DeltaRelay plugin,
-  an absolute entry for
-  `/abs/path/<profile>/openchamber/compat/openchamber-cards`, and an absolute
-  entry for
+- The shared config's `plugins` list contains the original DeltaRelay plugin
+  and an absolute entry for
   `/abs/path/<profile>/openchamber/data/plugins/openchamber`; unrelated config
   and comments are intact. The bridge log says the plugin was registered or
   already registered.
@@ -364,9 +357,8 @@ Expected evidence:
   `GET /api/config/external-opencode-plugin?directory=<workspace>`) reports
   `inGlobalConfig: true`, `globalConfigPath` on the shared config,
   `delivery: "none"`, `bridgeActive: true`, and `loadedInDirectory: true`.
-- An OpenCode session tool list includes `openchamber_render` (and the other
-  enabled OpenChamber card tools); a minimal inline render card completes in
-  OpenChamber.
+- An OpenCode session tool list includes `openchamber_render`; a minimal inline
+  render card completes in OpenChamber.
 
 Check that no bundled OpenCode process was started:
 
@@ -530,8 +522,7 @@ status with `inGlobalConfig: false` / `loadedInDirectory: false`. Check:
 1. The component `env` passes an absolute `DELTARELAY_OPENCODE_CONFIG_DIR`
    pointing at the shared config directory, and the launcher exported
    `OPENCODE_CONFIG_DIR` to OpenChamber.
-2. The shared config's V2 `plugins` array contains both
-   `<state>/compat/openchamber-cards` and
+2. The shared config's V2 `plugins` array contains
    `<state>/data/plugins/openchamber`; the original DeltaRelay plugin entry and
    unrelated settings remain intact.
 3. `<state>/logs/bridge-registration.log` shows a successful registration or
@@ -539,8 +530,6 @@ status with `inGlobalConfig: false` / `loadedInDirectory: false`. Check:
    are logged there with the reason.
 4. `<state>/data/runtime-bridge.json` has a live owner PID and
    `<state>/data/plugins/openchamber` contains `package.json` and `index.js`.
-   `<state>/compat/openchamber-cards` also contains `package.json` and
-   `index.js`, and both plugins are `active` in OpenCode's `/api/plugin` list.
 5. No bundled server under `/opt/OpenChamber/resources/opencode-server` is
    running and the shared service registration PID/URL/version is unchanged.
 
@@ -668,10 +657,9 @@ exact absolute path and the profile-specific `--user-data-dir`.
 - [ ] The app log shows `Using external OpenCode server ... (skip-start mode)`
       and the gate URL; the internal UI port is not used as a gate or service
       port.
-- [ ] The shared config contains the original DeltaRelay plugin, the
-      DeltaRelay OpenChamber cards compatibility plugin, and the OpenChamber
-      bridge plugin path; unrelated configuration and comments are intact and
-      the bridge helper log reports success or `already registered`.
+- [ ] The shared config contains the original DeltaRelay plugin and the
+      OpenChamber bridge plugin path; unrelated configuration and comments are
+      intact and the bridge helper log reports success or `already registered`.
 - [ ] OpenChamber bridge status reports `inGlobalConfig: true` and
       `loadedInDirectory: true` for the workspace with `delivery: "none"`,
       `bridgeActive: true`, and `globalConfigPath` on the shared config.
