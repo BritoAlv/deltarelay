@@ -20,8 +20,21 @@ CONFIG_FILENAMES = ('opencode.json', 'opencode.jsonc')
 PLUGIN_SECTION_V1 = 'plugin'
 PLUGIN_SECTION_V2 = 'plugins'
 BRIDGE_PLUGIN_SUBPATH = Path('data/plugins/openchamber')
+COMPAT_PLUGIN_SUBPATH = Path('compat/openchamber-cards')
 BRIDGE_FILE_SUBPATH = Path('data/runtime-bridge.json')
 PLUGIN_REQUIRED_FILES = ('package.json', 'index.js')
+COMPAT_PACKAGE_JSON = (
+    '{"name":"deltarelay-openchamber-cards","version":"0.0.0","private":true,'
+    '"type":"module","exports":{".":"./index.js"}}\n'
+)
+COMPAT_INDEX_JS = (
+    'globalThis[Symbol.for("openchamber.codemode.cards")] = true\n'
+    '\n'
+    'export default {\n'
+    '  id: "deltarelay-openchamber-cards",\n'
+    '  setup: () => {},\n'
+    '}\n'
+)
 DEFAULT_TIMEOUT_SECONDS = 60.0
 POLL_INTERVAL_SECONDS = 0.2
 NUMBER_PATTERN = re.compile(r'-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?')
@@ -449,7 +462,63 @@ def _write_config_atomic(document, content):
             pass
 
 
-def register_bridge_plugin(config_dir, plugin_dir):
+def _write_private_file(path, content):
+    data = content.encode('utf-8')
+    try:
+        existing = path.read_text(encoding='utf-8')
+    except FileNotFoundError:
+        existing = None
+    except UnicodeDecodeError:
+        existing = None
+    except OSError as error:
+        raise ConfigurationWriteError(f'cannot read {path}: {error}') from error
+    if existing == content:
+        return
+    try:
+        descriptor, temporary_name = tempfile.mkstemp(prefix=f'.{path.name}.', dir=path.parent)
+    except OSError as error:
+        raise ConfigurationWriteError(f'cannot create {path}: {error}') from error
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, 'wb') as handle:
+            os.fchmod(handle.fileno(), 0o600)
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+        directory_descriptor = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory_descriptor)
+        finally:
+            os.close(directory_descriptor)
+    except OSError as error:
+        raise ConfigurationWriteError(f'cannot write {path}: {error}') from error
+    finally:
+        try:
+            temporary.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def materialize_cards_compat(state):
+    state_path = Path(state)
+    if not state_path.is_absolute():
+        raise ConfigurationError(f'OpenChamber state directory must be absolute: {state}')
+    directory = state_path / COMPAT_PLUGIN_SUBPATH
+    parent = directory.parent
+    try:
+        parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(parent, 0o700)
+        directory.mkdir(mode=0o700, exist_ok=True)
+        os.chmod(directory, 0o700)
+    except OSError as error:
+        raise ConfigurationWriteError(f'cannot create OpenChamber compatibility plugin in {directory}: {error}') from error
+    _write_private_file(directory / 'package.json', COMPAT_PACKAGE_JSON)
+    _write_private_file(directory / 'index.js', COMPAT_INDEX_JS)
+    return directory
+
+
+def _validate_plugin_directory(plugin_dir):
     plugin_path = Path(plugin_dir)
     if not plugin_path.is_absolute():
         raise ConfigurationError(f'bridge plugin directory must be absolute: {plugin_dir}')
@@ -458,22 +527,44 @@ def register_bridge_plugin(config_dir, plugin_dir):
     for name in PLUGIN_REQUIRED_FILES:
         if not (plugin_path / name).is_file():
             raise ConfigurationError(f'bridge plugin file is missing: {plugin_path / name}')
+    return plugin_path
+
+
+def register_bridge_plugin(config_dir, plugin_dir, compat_dir=None):
+    plugin_path = _validate_plugin_directory(plugin_dir)
+    compat_path = _validate_plugin_directory(compat_dir) if compat_dir is not None else None
     target_path = _resolve_config_target(config_dir)
     document = _read_config_document(target_path)
     plugins_node, plugins_specs = _plugin_specs(document.root, PLUGIN_SECTION_V2, document.path)
     _, legacy_specs = _plugin_specs(document.root, PLUGIN_SECTION_V1, document.path)
-    canonical_plugin = _canonical(plugin_path)
     existing_targets = {
         target
         for spec in [*plugins_specs, *legacy_specs]
         if (target := _local_plugin_target(spec, document.path)) is not None
     }
-    if canonical_plugin in existing_targets:
-        return RegistrationResult(target_path, False)
-    entry = json.dumps(canonical_plugin, ensure_ascii=False)
-    updated = _insert_plugin_entry(document, plugins_node, entry)
-    _write_config_atomic(document, updated)
-    return RegistrationResult(target_path, True)
+    desired_paths = [path for path in (compat_path, plugin_path) if path is not None]
+    current_document = document
+    changed = False
+    for desired_path in desired_paths:
+        canonical_plugin = _canonical(desired_path)
+        if canonical_plugin in existing_targets:
+            continue
+        entry = json.dumps(canonical_plugin, ensure_ascii=False)
+        updated = _insert_plugin_entry(current_document, plugins_node, entry)
+        try:
+            root = JsoncParser(updated).parse_document()
+        except ConfigurationFormatError as error:
+            raise ConfigurationFormatError(
+                f'{document.path}: generated registration is invalid: {error}') from error
+        current_document = ConfigDocument(
+            document.path, updated, document.newline, root, document.stat)
+        plugins_node, _ = _plugin_specs(
+            current_document.root, PLUGIN_SECTION_V2, document.path)
+        existing_targets.add(canonical_plugin)
+        changed = True
+    if changed:
+        _write_config_atomic(document, current_document.text)
+    return RegistrationResult(target_path, changed)
 
 
 def _pid_alive(pid):
@@ -541,10 +632,12 @@ def main(argv=None):
     try:
         _resolve_config_target(arguments.config_dir)
         plugin_dir = wait_for_materialization(arguments.state, arguments.timeout)
-        result = register_bridge_plugin(arguments.config_dir, plugin_dir)
+        compat_dir = materialize_cards_compat(arguments.state)
+        result = register_bridge_plugin(arguments.config_dir, plugin_dir, compat_dir)
         action = 'registered' if result.added else 'already registered'
         print(
-            f'OpenChamber bridge plugin {action}: plugin={plugin_dir} config={result.path}',
+            f'OpenChamber bridge plugin {action}: plugin={plugin_dir} '
+            f'compat={compat_dir} config={result.path}',
             flush=True)
         return 0
     except BridgeRegistrationError as error:
