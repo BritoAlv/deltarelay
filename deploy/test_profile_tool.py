@@ -235,6 +235,7 @@ class ProductionSeedTest(ProfileToolTestCase):
                     'env': {
                         'DELTARELAY_OPENCHAMBER_STATE': '/live/combined',
                         'DELTARELAY_GATE_URL': 'http://127.0.0.1:18789',
+                        'DELTARELAY_OPENCODE_CONFIG_DIR': '/live/config/opencode',
                     },
                 },
             },
@@ -374,6 +375,17 @@ class ProductionSeedTest(ProfileToolTestCase):
         self.seed(force=True)
         self.assertTrue(self.out.is_file())
         self.assertTrue(self.provider_out.is_file())
+
+    def test_rejects_openchamber_without_absolute_opencode_config_dir(self):
+        del self.supervisor['components']['openchamber']['env']['DELTARELAY_OPENCODE_CONFIG_DIR']
+        write_config(self.source, self.supervisor)
+        with self.assertRaisesRegex(profile_tool.ProfileToolError, 'DELTARELAY_OPENCODE_CONFIG_DIR'):
+            self.seed()
+        self.supervisor['components']['openchamber']['env']['DELTARELAY_OPENCODE_CONFIG_DIR'] = 'relative/opencode'
+        write_config(self.source, self.supervisor)
+        with self.assertRaisesRegex(profile_tool.ProfileToolError, 'DELTARELAY_OPENCODE_CONFIG_DIR'):
+            self.seed()
+        self.assertFalse(self.out.exists())
 
     def test_rejects_outputs_that_are_not_toml(self):
         with self.assertRaisesRegex(profile_tool.ProfileToolError, 'toml'):

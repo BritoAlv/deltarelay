@@ -3,7 +3,7 @@
 OpenChamber Desktop is an optional graphical frontend for the **same OpenCode
 v2 service** used by OpenCode Desktop and TUI. It attaches through the shared
 frontend health gate; it never starts, stops, restarts, or updates OpenCode. The
-checked package is **OpenChamber Desktop 2.7.2**, installed from its Debian
+checked package is **OpenChamber Desktop 2.12.1**, installed from its Debian
 `.deb` at `/opt/OpenChamber/openchamber`.
 
 When `components.openchamber` is configured with a launchable command, the
@@ -54,8 +54,13 @@ private OpenCode server as a fallback.
   - the shared frontend health gate at a literal loopback origin (default
     `http://127.0.0.1:18789`);
   - an OpenCode v2 service registration for the same isolated profile;
-  - the private local token used to authenticate `/livez`.
+  - the private local token used to authenticate `/livez`;
+  - the shared OpenCode config directory (`DELTARELAY_OPENCODE_CONFIG_DIR`), the
+    absolute directory containing the profile's `opencode.json` or
+    `opencode.jsonc`.
 - `curl`, used by the launcher's gate preflight.
+- Python 3 in source-mode checkouts for the bridge registration helper; the
+  frozen release bundle uses its embedded Python runtime.
 - `apt` for installation, and `polkit` (`pkexec`) only if you use the app's own
   update UI.
 - A private local token file, mode `0600`, readable by your user. Do not put the
@@ -116,10 +121,17 @@ placeholder with an absolute path and keep the file mode `0600`:
   "env": {
     "DELTARELAY_OPENCHAMBER_STATE": "/abs/path/<profile>/openchamber",
     "DELTARELAY_GATE_URL": "http://127.0.0.1:18789",
-    "DELTARELAY_LOCAL_AUTH_FILE": "/abs/path/private/local.token"
+    "DELTARELAY_LOCAL_AUTH_FILE": "/abs/path/private/local.token",
+    "DELTARELAY_OPENCODE_CONFIG_DIR": "/abs/path/<profile>/config/opencode"
   }
 }
 ```
+
+`DELTARELAY_OPENCODE_CONFIG_DIR` is required and must be the shared OpenCode
+config directory itself (the directory containing `opencode.json` or
+`opencode.jsonc`), not the parent profile config root. Do not point it at the
+isolated `<state>/xdg/config/opencode` directory. Existing supervisor configs
+must add this value before upgrading the launcher.
 
 `command` must be an absolute argv; it is not a shell command. `match` is the
 profile-specific process identity: the installed binary **and** the exact
@@ -128,16 +140,24 @@ adopt or signal another OpenChamber profile.
 
 The launcher:
 
-1. Rejects a non-absolute state path and a non-loopback gate URL.
+1. Rejects a non-absolute state path, a non-loopback gate URL, and a missing,
+   relative, unreadable, or unwritable shared OpenCode config directory/config.
 2. Removes inherited `OPENCODE_*`, `OPENCHAMBER_*`, API-key, token, secret, and
    password variables, plus `APPIMAGE`, `ELECTRON_RUN_AS_NODE`, `NODE_OPTIONS`,
    `NODE_ENV`, `LD_PRELOAD`, and `LD_LIBRARY_PATH`.
 3. Creates isolated XDG and OpenChamber state directories with mode `0700`.
 4. Reads the local token, checks `GET /livez` with
    `X-DeltaRelay-Local-Token`, and refuses to launch if the gate is not ready.
-5. Exports `OPENCODE_HOST=<gate>`, `OPENCODE_SKIP_START=true`, and
-   `OPENCHAMBER_HOST=127.0.0.1`, then execs
+5. Exports `OPENCODE_CONFIG_DIR=<shared config directory>`,
+   `OPENCODE_HOST=<gate>`, `OPENCODE_SKIP_START=true`, and
+   `OPENCHAMBER_HOST=127.0.0.1`.
+6. Starts the detached bridge registration helper, then execs
    `/opt/OpenChamber/openchamber --user-data-dir=<state>/desktop`.
+
+The shared config directory is passed explicitly to OpenChamber as
+`OPENCODE_CONFIG_DIR` after environment sanitization. That makes OpenChamber's
+global-config plugin list and `/api/config/external-opencode-plugin` status read
+the real shared OpenCode configuration instead of the isolated XDG fallback.
 
 The local token is passed to `curl` through its config stdin, not as a command
 argument. The token value never belongs in the supervisor JSON.
@@ -186,12 +206,19 @@ The launcher keeps all mutable state under the configured profile:
   data/            OPENCHAMBER_DATA_DIR
     settings.json          project list and app settings
     opencode-trust.json    folder-trust decisions
+    runtime-bridge.json    current bridge owner and advertised tools
+    plugins/openchamber/   materialized bridge plugin
     ...                    auth stores, device identity, other app data
   desktop/         OPENCHAMBER_DESKTOP_USER_DATA_DIR and --user-data-dir
     Cookies, Local Storage, caches, Electron profile
     logs/main.log          Electron main-process log
-  logs/            launcher-created log directory (optional app output)
+  logs/            launcher-created log directory
+    bridge-registration.log  helper output and registration failures
 ```
+
+OpenChamber still keeps its own XDG config fallback under `<state>/xdg/config`;
+the shared OpenCode config directory is the only path explicitly exposed to it
+for global OpenCode config and plugin registration.
 
 The temporary directory is deliberately **outside** the profile and short:
 
@@ -218,6 +245,34 @@ Setting only one would split application state from browser state, could leave
 cookies and the singleton in the default profile, and could let a second
 OpenChamber instance run against a different profile. Always start through the
 launcher; do not construct a partial environment by hand.
+
+### Bridge plugin registration
+
+In attach-only mode OpenChamber delivers its agent tools through a bridge plugin
+that it materializes at `<state>/data/plugins/openchamber` and advertises in
+`<state>/data/runtime-bridge.json`. Without explicit registration the shared
+OpenCode server never loads that plugin, so session tools such as
+`openchamber_render` are missing even though the bridge is active.
+
+The launcher starts a detached helper before execing OpenChamber. The helper:
+
+1. Waits, with a bounded timeout, until the bridge is materialized: plugin
+   `package.json`/`index.js` are present and `runtime-bridge.json` names a live
+   owner process. A persistent OpenChamber server from an earlier window launch
+   counts when its owner is still alive; a dead owner or stale plugin directory
+   does not.
+2. Adds the canonical plugin directory to the shared config's V2 `plugins`
+   array in OpenChamber's entry format. It checks both legacy `plugin` and V2
+   `plugins` arrays for an existing path, preserves unrelated settings, JSONC
+   comments, and formatting, keeps file mode/ownership, and writes atomically.
+3. Exits after logging success or a specific failure in
+   `<state>/logs/bridge-registration.log`.
+
+OpenChamber's `GET /api/config/external-opencode-plugin?directory=<workspace>`
+then reports `inGlobalConfig: true`, `globalConfigPath` on the shared config,
+`delivery: "none"`, `bridgeActive: true`, and `loadedInDirectory: true`.
+OpenCode reloads the changed configuration through its normal watch/reload path;
+neither the launcher nor the helper starts or restarts the shared server.
 
 ## Start, focus, stop, and close
 
@@ -268,6 +323,10 @@ tail -n 50 /abs/path/<profile>/control/openchamber.log
 
 # OpenChamber's own Electron log.
 tail -n 50 /abs/path/<profile>/openchamber/desktop/logs/main.log
+
+# Bridge helper result and the shared plugin list.
+tail -n 50 /abs/path/<profile>/openchamber/logs/bridge-registration.log
+jq '.plugins' /abs/path/<profile>/config/opencode/opencode.json
 ```
 
 Expected evidence:
@@ -282,18 +341,29 @@ Expected evidence:
   server. It is not the gate and not a second OpenCode server.
 - `/livez` returns `{"alive":true,"version":1}`. `/healthz` reports the shared
   OpenCode service and plugin, and gateway readiness when used.
+- The shared config's `plugins` list contains the original DeltaRelay plugin
+  and an absolute entry for
+  `/abs/path/<profile>/openchamber/data/plugins/openchamber`; unrelated config
+  and comments are intact. The bridge log says the plugin was registered or
+  already registered.
+- OpenChamber's bridge status (authenticated
+  `GET /api/config/external-opencode-plugin?directory=<workspace>`) reports
+  `inGlobalConfig: true`, `globalConfigPath` on the shared config,
+  `delivery: "none"`, `bridgeActive: true`, and `loadedInDirectory: true`.
+- An OpenCode session tool list includes `openchamber_render`; a minimal inline
+  render card completes in OpenChamber.
 
 Check that no bundled OpenCode process was started:
 
 ```sh
 pgrep -af '/opt/OpenChamber/openchamber.*--user-data-dir=/abs/path/<profile>/openchamber/desktop'
-pgrep -af '/opt/OpenChamber/resources/opencode-cli/opencode' || true
+pgrep -af '/opt/OpenChamber/resources/opencode-server' || true
 ```
 
 The first command may show renderer/helper processes as well as the main
 process; that is normal. The second command should show nothing. OpenChamber
-ships a bundled CLI under `resources/opencode-cli`, but skip-start mode must not
-run it.
+ships a bundled OpenCode server under `resources/opencode-server`, but
+skip-start mode must not run it.
 
 Confirm there is no second OpenCode server by comparing the existing private
 service registration before and after launch:
@@ -310,15 +380,17 @@ Interactive checks:
 1. The same workspace sessions and provider models are visible in OpenChamber,
    Desktop, and TUI.
 2. A short prompt completes and produces a matching gateway/dashboard request
-   count.
+   count; gateway counters still reflect provider traffic.
 3. File edits open native diffs and file links work.
 4. The folder-trust prompt appears once for a new project. Confirm the path
    before trusting it.
 5. Continue a session created in Desktop/TUI in OpenChamber, then reopen it in
    Desktop/TUI: session identity and history remain the same.
-6. Close or stop OpenChamber; the gate, OpenCode service, gateway, and any
+6. The OpenCode session tools include `openchamber_render` and a minimal inline
+   card renders and completes.
+7. Close or stop OpenChamber; the gate, OpenCode service, gateway, and any
    relay/tunnel remain running. The log shows the external-server skip message.
-7. Run the same launcher again; the existing window is focused rather than a
+8. Run the same launcher again; the existing window is focused rather than a
    second process being created for the same profile. A supervisor Start while
    the process is verified running is a no-op.
 
@@ -435,10 +507,35 @@ OpenCode or the plugin is unavailable, the gate returns 503 to forwarded
 requests. Fix the service or plugin; do not restart the gate merely because the
 relay is down.
 
+### Bridge plugin missing from shared OpenCode
+
+Symptoms are missing `openchamber_render` and other agent tools, or bridge
+status with `inGlobalConfig: false` / `loadedInDirectory: false`. Check:
+
+1. The component `env` passes an absolute `DELTARELAY_OPENCODE_CONFIG_DIR`
+   pointing at the shared config directory, and the launcher exported
+   `OPENCODE_CONFIG_DIR` to OpenChamber.
+2. The shared config's V2 `plugins` array contains
+   `<state>/data/plugins/openchamber`; the original DeltaRelay plugin entry and
+   unrelated settings remain intact.
+3. `<state>/logs/bridge-registration.log` shows a successful registration or
+   `already registered`. Configuration, materialization-timeout, or write errors
+   are logged there with the reason.
+4. `<state>/data/runtime-bridge.json` has a live owner PID and
+   `<state>/data/plugins/openchamber` contains `package.json` and `index.js`.
+5. No bundled server under `/opt/OpenChamber/resources/opencode-server` is
+   running and the shared service registration PID/URL/version is unchanged.
+
+Do not start a second OpenCode server or rewrite the service registration. If
+the config entry is correct and the plugin files are present, OpenCode should
+reload through its normal config watch. Restart the shared service only if the
+running OpenCode does not apply the valid config change, and record that
+observed reload failure; the launcher itself never restarts OpenCode.
+
 ### OpenChamber launched its own OpenCode
 
 Symptoms include a new `opencode` process under
-`/opt/OpenChamber/resources/opencode-cli`, a changed service registration, or a
+`/opt/OpenChamber/resources/opencode-server`, a changed service registration, or a
 log without `Using external OpenCode server ... (skip-start mode)`. Common
 causes are launching from the desktop entry, running the `/opt` binary directly,
 or a relaunch that lost the launcher environment.
@@ -522,6 +619,10 @@ exact absolute path and the profile-specific `--user-data-dir`.
   is a path, not a token. The launcher reads it privately. Never print the
   token, the gate password, or service registration passwords in logs, bug
   reports, or shell tracing.
+- **Shared OpenCode config stays private.** `DELTARELAY_OPENCODE_CONFIG_DIR`
+  must be an absolute directory writable only by the owner, with a mode `0600`
+  config file. The registration helper preserves file mode/ownership and rejects
+  invalid or concurrently changed configuration rather than overwriting it.
 - **Shared machine.** With the default gate there is no client password: any
   local process that can reach loopback can use the gate. Configure the gate's
   `--password-file` and `DELTARELAY_GATE_AUTH_FILE` when other local users are
@@ -532,14 +633,16 @@ exact absolute path and the profile-specific `--user-data-dir`.
 
 ## Acceptance checklist
 
-- [ ] The `.deb` installed successfully and `dpkg-query` reports 2.7.2 (or the
+- [ ] The `.deb` installed successfully and `dpkg-query` reports 2.12.1 (or the
       intended version); the published SHA-256 matched.
 - [ ] `/opt/OpenChamber/openchamber` exists and is the path used by the private
       component `command`/`match`.
 - [ ] The supervisor configuration uses absolute paths, mode `0600`; the local
       token file is mode `0600` and is not in the JSON.
 - [ ] `components.openchamber` is launchable; `match` includes the exact
-      profile-specific `--user-data-dir`.
+      profile-specific `--user-data-dir`; `env` includes an absolute
+      `DELTARELAY_OPENCODE_CONFIG_DIR` pointing at the shared OpenCode config
+      directory.
 - [ ] A normal start launches Desktop and not OpenChamber; OpenChamber opens
       only from its dashboard **Start** action. `--no-frontend` (or
       `--no-desktop`) skips the initial Desktop launch while leaving the
@@ -547,7 +650,15 @@ exact absolute path and the profile-specific `--user-data-dir`.
 - [ ] The app log shows `Using external OpenCode server ... (skip-start mode)`
       and the gate URL; the internal UI port is not used as a gate or service
       port.
-- [ ] No `/opt/OpenChamber/resources/opencode-cli/opencode` process appears; the
+- [ ] The shared config contains the original DeltaRelay plugin and the
+      OpenChamber bridge plugin path; unrelated configuration and comments are
+      intact and the bridge helper log reports success or `already registered`.
+- [ ] OpenChamber bridge status reports `inGlobalConfig: true` and
+      `loadedInDirectory: true` for the workspace with `delivery: "none"`,
+      `bridgeActive: true`, and `globalConfigPath` on the shared config.
+- [ ] The OpenCode session tool list includes `openchamber_render` and a minimal
+      inline render card completes.
+- [ ] No `/opt/OpenChamber/resources/opencode-server` process appears; the
       OpenCode service PID/URL/version registration is unchanged.
 - [ ] `/livez` succeeds with the local token; `/healthz` reflects the shared
       service/plugin and relay path without restarting the gate.
