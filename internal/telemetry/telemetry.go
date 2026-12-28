@@ -10,9 +10,7 @@
 package telemetry
 
 import (
-	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -21,6 +19,7 @@ import (
 	"time"
 
 	"deltarelay/internal/fsx"
+	"deltarelay/internal/segmentlog"
 	"deltarelay/internal/transfer"
 	"deltarelay/internal/usage"
 )
@@ -156,6 +155,7 @@ type Snapshot struct {
 type Recorder struct {
 	mu       sync.Mutex
 	path     string
+	logDir   string
 	host     string
 	data     Snapshot
 	sequence uint64
@@ -167,6 +167,17 @@ type Recorder struct {
 	write      func(string, any) error
 	flushAfter time.Duration
 	shutdown   time.Duration
+
+	writer          *segmentlog.Writer
+	appendRecord    func([]byte) (segmentlog.Position, error)
+	syncRecords     func() error
+	pending         []logEvent
+	unsynced        bool
+	requests        map[uint64]int
+	sessions        map[string]int
+	sessionRequests map[string][]int
+	active          map[uint64]struct{}
+	latest          map[string]uint64
 
 	wake chan struct{}
 	stop chan struct{}
@@ -200,15 +211,21 @@ func openRecorder(path, host string, write func(string, any) error, flushAfter, 
 	}
 	started := time.Now().UTC()
 	r := &Recorder{
-		path:       path,
-		host:       host,
-		data:       Snapshot{Version: 1, Host: host, Since: started, AccountingVersion: currentAccountingVersion, HostTotals: map[string]Totals{}, Sessions: []Session{}, RecentRequests: []Request{}, Traffic: newTraffic(started)},
-		write:      write,
-		flushAfter: flushAfter,
-		shutdown:   shutdown,
-		wake:       make(chan struct{}, 1),
-		stop:       make(chan struct{}),
-		done:       make(chan struct{}),
+		path:            path,
+		logDir:          logDirectory(path),
+		host:            host,
+		data:            Snapshot{Version: 1, Host: host, Since: started, AccountingVersion: currentAccountingVersion, HostTotals: map[string]Totals{}, Sessions: []Session{}, RecentRequests: []Request{}, Traffic: newTraffic(started)},
+		write:           write,
+		flushAfter:      flushAfter,
+		shutdown:        shutdown,
+		requests:        map[uint64]int{},
+		sessions:        map[string]int{},
+		sessionRequests: map[string][]int{},
+		active:          map[uint64]struct{}{},
+		latest:          map[string]uint64{},
+		wake:            make(chan struct{}, 1),
+		stop:            make(chan struct{}),
+		done:            make(chan struct{}),
 	}
 	if path == "" {
 		return r, nil
@@ -231,9 +248,22 @@ func openRecorder(path, host string, write func(string, any) error, flushAfter, 
 	}
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		if err := write(path, r.data); err != nil {
+		if _, err := os.Lstat(r.logDir); err == nil {
+			return nil, errors.New("statistics segment log exists without a manifest")
+		} else if !errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}
+		if err := r.writeFreshLog(); err != nil {
+			return nil, err
+		}
+		if err := write(path, manifestFromSnapshot(snapshotWithoutRequests(r.data), 0)); err != nil {
+			return nil, err
+		}
+		writer, err := segmentlog.OpenWriter(r.logDir, logSegmentBytes)
+		if err != nil {
+			return nil, err
+		}
+		r.attachWriter(writer)
 		r.startWorker()
 		return r, nil
 	}
@@ -243,197 +273,143 @@ func openRecorder(path, host string, write func(string, any) error, flushAfter, 
 	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
 		return nil, errors.New("statistics file must be private and regular")
 	}
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	manifest, err := isManifestFile(path)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	decoder := json.NewDecoder(f)
-	var saved Snapshot
-	if err := decoder.Decode(&saved); err != nil {
-		return nil, errors.New("invalid statistics file")
-	}
-	r.data = saved
-	r.data.Host = r.host
-	var extra any
-	if decoder.Decode(&extra) != io.EOF || r.data.Version != 1 || r.data.Since.IsZero() {
-		return nil, errors.New("unsupported statistics history")
-	}
-	if r.data.AccountingVersion < 0 || r.data.AccountingVersion > currentAccountingVersion {
-		return nil, errors.New("unsupported statistics accounting version")
-	}
-	seen := map[string]bool{}
-	hosts := map[string]bool{}
-	var active int64
-	for i := range r.data.Sessions {
-		s := &r.data.Sessions[i]
-		if s.Host == "" {
-			s.Host = r.host
+	if manifest {
+		if _, err := readManifest(path); err != nil {
+			return nil, err
 		}
-		if !ValidLabel(s.Host) || s.ID != "" && !ValidLabel(s.ID) || seen[sessionKey(s.Host, s.ID)] || !validTotals(s.Totals) || s.StartedAt.IsZero() || s.UpdatedAt.IsZero() {
-			return nil, errors.New("invalid statistics session")
+		if err := r.replayLog(); err != nil {
+			return nil, err
 		}
-		seenClients := map[string]bool{}
-		for _, client := range s.Clients {
-			if !ValidLabel(client) || seenClients[client] {
-				return nil, errors.New("invalid statistics session client")
-			}
-			seenClients[client] = true
+		if err := r.prepareReplayedState(); err != nil {
+			return nil, err
 		}
-		seen[sessionKey(s.Host, s.ID)] = true
-		hosts[s.Host] = true
-		active += s.Active
-		// A previous gateway process cannot still own an active request. This is
-		// a local observation, not a claim that the VPS job was cancelled.
-		s.Failed += s.Active
-		if s.Active > 0 {
-			s.LastError = "gateway_restarted"
+		writer, err := segmentlog.OpenWriter(r.logDir, logSegmentBytes)
+		if err != nil {
+			return nil, err
 		}
-		s.Active = 0
+		r.attachWriter(writer)
+		r.startWorker()
+		return r, nil
 	}
-	if r.data.HostTotals == nil || len(r.data.HostTotals) == 0 {
-		// Older single-host files have no per-host totals. All of their retained
-		// totals belong to the host that is opening the file now.
-		if len(hosts) > 1 {
-			return nil, errors.New("invalid statistics host totals")
-		}
-		r.data.HostTotals = map[string]Totals{}
-		r.data.HostTotals[r.host] = r.data.Totals
-		hosts[r.host] = true
-	}
-	for host, totals := range r.data.HostTotals {
-		if !ValidLabel(host) || !validTotals(totals) {
-			return nil, errors.New("invalid statistics host totals")
-		}
-		if totals.Active > 0 {
-			totals.Failed += totals.Active
-			totals.Active = 0
-			r.data.HostTotals[host] = totals
-		}
-		hosts[host] = true
-	}
-	if !validTotals(r.data.Totals) || r.data.Totals.Active != active {
-		return nil, errors.New("invalid statistics totals")
-	}
-	r.data.Totals.Failed += r.data.Totals.Active
-	r.data.Totals.Active = 0
-	if !sumTotals(r.data.HostTotals, r.data.Totals) {
-		return nil, errors.New("inconsistent statistics host totals")
-	}
-	if err := r.normalizeLegacyOutcomesLocked(); err != nil {
+	saved, err := r.migrateLegacy(path, host)
+	if err != nil {
 		return nil, err
 	}
-	now := time.Now().UTC()
-	sequences := map[uint64]bool{}
-	var running int64
-	for i := range r.data.RecentRequests {
-		request := &r.data.RecentRequests[i]
-		if request.Host == "" {
-			request.Host = r.host
-		}
-		if !ValidLabel(request.Host) || request.Sequence == 0 || sequences[request.Sequence] || request.StartedAt.IsZero() || request.SessionID != "" && !ValidLabel(request.SessionID) || request.Client != "" && !ValidLabel(request.Client) || request.CaptureID != "" && !validCaptureID(request.CaptureID) {
-			return nil, errors.New("invalid statistics request")
-		}
-		if !usage.Valid(request.Usage) || request.APIKey != nil && (!validCaptureID(request.APIKey.ID) || request.APIKey.Name == "" || usage.Label(request.APIKey.Name) != request.APIKey.Name) {
-			return nil, errors.New("invalid statistics usage metadata")
-		}
-		hosts[request.Host] = true
-		sequences[request.Sequence] = true
-		r.sequence = max(r.sequence, request.Sequence)
-		switch request.State {
-		case "completed", "failed", "cancelled", "interrupted":
-			if request.FinishedAt == nil {
-				return nil, errors.New("invalid finished statistics request")
-			}
-		case "running":
-			if !seen[sessionKey(request.Host, request.SessionID)] {
-				return nil, errors.New("active statistics session missing")
-			}
-			running++
-		default:
-			return nil, errors.New("invalid statistics request state")
-		}
-		if request.State == "running" {
-			request.State, request.ErrorCode, request.FinishedAt = "interrupted", "gateway_restarted", &now
-		}
+	r.data = saved
+	r.rebuildIndexes()
+	if err := write(path, manifestFromSnapshot(snapshotWithoutRequests(r.data), r.sequence)); err != nil {
+		return nil, err
 	}
-	if running != active {
-		return nil, errors.New("inconsistent active statistics")
+	writer, err := segmentlog.OpenWriter(r.logDir, logSegmentBytes)
+	if err != nil {
+		return nil, err
 	}
-	for i := range r.data.Traffic.Hourly.Buckets {
-		if r.data.Traffic.Hourly.Buckets[i].Host == "" {
-			r.data.Traffic.Hourly.Buckets[i].Host = r.host
-		}
-		hosts[r.data.Traffic.Hourly.Buckets[i].Host] = true
-	}
-	for i := range r.data.Traffic.Daily.Buckets {
-		if r.data.Traffic.Daily.Buckets[i].Host == "" {
-			r.data.Traffic.Daily.Buckets[i].Host = r.host
-		}
-		hosts[r.data.Traffic.Daily.Buckets[i].Host] = true
-	}
-	for host := range hosts {
-		if _, ok := r.data.HostTotals[host]; !ok {
-			r.data.HostTotals[host] = Totals{}
-		}
-	}
-	if !validTraffic(r.data.Traffic, len(hosts)) {
-		return nil, errors.New("invalid statistics traffic")
-	}
-	// Older files advertised finite aggregate windows. The data that survived
-	// is kept indefinitely from now on.
-	r.data.Traffic.Hourly.RetentionSeconds = 0
-	r.data.Traffic.Daily.RetentionSeconds = 0
-	// Persist the normalized restart state synchronously: this happens before
-	// the gateway serves requests and is not on a request path.
-	r.revision++
-	if err := write(path, r.data); err != nil {
-		r.data.PersistenceError = true
-	} else {
-		r.data.PersistenceError = false
-		r.written = r.revision
-	}
+	r.attachWriter(writer)
 	r.startWorker()
 	return r, nil
 }
 
-func validTotals(t Totals) bool {
-	return t.Requests >= 0 && t.Active >= 0 && t.Failed >= 0 && t.Cancelled >= 0 && t.Legacy >= 0 && t.Active+t.Failed+t.Cancelled+t.Legacy <= t.Requests && t.BodyBytes >= 0 && t.UploadedChunkBytes >= 0 && t.EncodedUploadBytes >= 0 && t.ReusedBodyBytes >= 0 && t.ResponseBytes >= 0 && t.DurationMillis >= 0
+func (r *Recorder) attachWriter(writer *segmentlog.Writer) {
+	r.writer = writer
+	r.appendRecord = writer.Append
+	r.syncRecords = writer.Sync
 }
 
-// normalizeLegacyOutcomesLocked separates requests recorded by the old
-// accounting, which counted every client-closed 499 stream as a failure. The
-// relay's final state was never checked for those requests, so moving them to
-// failures or cancellations would invent an outcome. A whole-session failure
-// ending in request_cancelled is the only reliable legacy pattern; ambiguous
-// sessions keep their failure count.
-func (r *Recorder) normalizeLegacyOutcomesLocked() error {
-	if r.data.AccountingVersion >= currentAccountingVersion {
-		return nil
-	}
+func (r *Recorder) resetIndexesLocked() {
+	r.requests = make(map[uint64]int, len(r.data.RecentRequests))
+	r.sessions = make(map[string]int, len(r.data.Sessions))
+	r.sessionRequests = make(map[string][]int)
+	r.active = make(map[uint64]struct{})
+	r.latest = make(map[string]uint64)
+	r.sequence = 0
 	for i := range r.data.Sessions {
-		s := &r.data.Sessions[i]
-		if s.Failed == 0 || s.Failed != s.Requests || s.LastStatus != 499 || s.LastError != "request_cancelled" {
-			continue
-		}
-		amount := s.Failed
-		hostTotals, ok := r.data.HostTotals[s.Host]
-		if !ok || amount > hostTotals.Failed || amount > r.data.Totals.Failed {
-			return errors.New("inconsistent legacy statistics totals")
-		}
-		s.Failed -= amount
-		s.Legacy += amount
-		hostTotals.Failed -= amount
-		hostTotals.Legacy += amount
-		r.data.HostTotals[s.Host] = hostTotals
-		r.data.Totals.Failed -= amount
-		r.data.Totals.Legacy += amount
+		r.sessions[sessionKey(r.data.Sessions[i].Host, r.data.Sessions[i].ID)] = i
 	}
-	r.data.AccountingVersion = currentAccountingVersion
-	if !validTotals(r.data.Totals) || !sumTotals(r.data.HostTotals, r.data.Totals) {
-		return errors.New("inconsistent legacy statistics totals")
+	for i := range r.data.RecentRequests {
+		request := &r.data.RecentRequests[i]
+		r.requests[request.Sequence] = i
+		r.sessionRequests[request.SessionID] = append(r.sessionRequests[request.SessionID], i)
+		if request.Sequence > r.sequence {
+			r.sequence = request.Sequence
+		}
+		if request.State == "running" {
+			r.active[request.Sequence] = struct{}{}
+		} else {
+			r.observeFinishedLocked(request)
+		}
+	}
+}
+
+func (r *Recorder) rebuildIndexes() {
+	r.resetIndexesLocked()
+}
+
+func (r *Recorder) observeFinishedLocked(request *Request) {
+	if done := request.FinishedAt; done != nil {
+		previous, ok := r.latest[request.Upstream]
+		if !ok {
+			r.latest[request.Upstream] = request.Sequence
+			return
+		}
+		index, found := r.requests[previous]
+		if !found || index >= len(r.data.RecentRequests) || r.data.RecentRequests[index].FinishedAt == nil || done.After(*r.data.RecentRequests[index].FinishedAt) {
+			r.latest[request.Upstream] = request.Sequence
+		}
+	}
+}
+
+func (r *Recorder) trackBeginLocked(sequence uint64, index int, sessionID string) {
+	if r.active == nil {
+		r.active = map[uint64]struct{}{}
+	}
+	if r.sessionRequests == nil {
+		r.sessionRequests = map[string][]int{}
+	}
+	r.active[sequence] = struct{}{}
+	r.sessionRequests[sessionID] = append(r.sessionRequests[sessionID], index)
+}
+
+func (r *Recorder) trackFinishLocked(request *Request) {
+	if r.active != nil {
+		delete(r.active, request.Sequence)
+	}
+	r.observeFinishedLocked(request)
+}
+
+func (r *Recorder) prepareReplayedState() error {
+	before := r.data.AccountingVersion
+	if err := normalizeLegacyOutcomes(&r.data); err != nil {
+		return err
+	}
+	if before < currentAccountingVersion {
+		record := accountingRecord{AccountingVersion: r.data.AccountingVersion, Totals: r.data.Totals, HostTotals: make(map[string]Totals, len(r.data.HostTotals)), Sessions: append([]Session{}, r.data.Sessions...)}
+		for host, totals := range r.data.HostTotals {
+			record.HostTotals[host] = totals
+		}
+		r.enqueueEventLocked(logEvent{Kind: eventAccounting, Accounting: &record})
+	}
+	now := time.Now().UTC()
+	var running []uint64
+	for i := range r.data.RecentRequests {
+		if r.data.RecentRequests[i].State == "running" {
+			running = append(running, r.data.RecentRequests[i].Sequence)
+		}
+	}
+	for _, sequence := range running {
+		record := interruptRecord{Sequence: sequence, FinishedAt: now}
+		index := r.requests[sequence]
+		r.applyInterruptLocked(&r.data.RecentRequests[index], now)
+		r.enqueueEventLocked(logEvent{Kind: eventInterrupt, Interrupt: &record})
 	}
 	return nil
+}
+
+func validTotals(t Totals) bool {
+	return t.Requests >= 0 && t.Active >= 0 && t.Failed >= 0 && t.Cancelled >= 0 && t.Legacy >= 0 && t.Active+t.Failed+t.Cancelled+t.Legacy <= t.Requests && t.BodyBytes >= 0 && t.UploadedChunkBytes >= 0 && t.EncodedUploadBytes >= 0 && t.ReusedBodyBytes >= 0 && t.ResponseBytes >= 0 && t.DurationMillis >= 0
 }
 
 func sessionKey(host, id string) string {
@@ -561,9 +537,9 @@ func addTrafficResult(bucket *TrafficBucket, stats transfer.Stats, responseBytes
 	bucket.DurationMillis += duration
 }
 
-func (r *Recorder) addTrafficLocked(at time.Time, stats transfer.Stats, responseBytes, duration int64, failed, cancelled bool) {
-	addTrafficBucket(&r.data.Traffic.Hourly.Buckets, r.host, hourlyTrafficStart(at), stats, responseBytes, duration, failed, cancelled)
-	addTrafficBucket(&r.data.Traffic.Daily.Buckets, r.host, dailyTrafficStart(at), stats, responseBytes, duration, failed, cancelled)
+func (r *Recorder) addTrafficLocked(host string, at time.Time, stats transfer.Stats, responseBytes, duration int64, failed, cancelled bool) {
+	addTrafficBucket(&r.data.Traffic.Hourly.Buckets, host, hourlyTrafficStart(at), stats, responseBytes, duration, failed, cancelled)
+	addTrafficBucket(&r.data.Traffic.Daily.Buckets, host, dailyTrafficStart(at), stats, responseBytes, duration, failed, cancelled)
 }
 
 // Close marks the recorder closed and, for a persistent recorder, requests the
@@ -650,6 +626,7 @@ func (r *Recorder) BeginWithClient(id, sessionID, upstream, kind, client string)
 	if index < 0 {
 		r.data.Sessions = append(r.data.Sessions, Session{Host: r.host, ID: sessionID, StartedAt: now})
 		index = len(r.data.Sessions) - 1
+		r.sessions[sessionKey(r.host, sessionID)] = index
 	}
 	s := &r.data.Sessions[index]
 	s.UpdatedAt, s.Upstream, s.LastRequestID = now, upstream, id
@@ -664,10 +641,13 @@ func (r *Recorder) BeginWithClient(id, sessionID, upstream, kind, client string)
 		t.Requests++
 		t.Active++
 	})
-	r.revision++
 	r.sequence++
+	index = len(r.data.RecentRequests)
+	r.requests[r.sequence] = index
 	r.data.RecentRequests = append(r.data.RecentRequests, Request{Host: r.host, Client: client, Sequence: r.sequence, ID: id, SessionID: sessionID, Upstream: upstream, Kind: kind, StartedAt: now, State: "running"})
-	r.markDirty()
+	r.trackBeginLocked(r.sequence, index, sessionID)
+	record := beginRecord{Host: r.host, ID: id, SessionID: sessionID, Upstream: upstream, Kind: kind, Client: client, Sequence: r.sequence, StartedAt: now}
+	r.enqueueEventLocked(logEvent{Kind: eventBegin, Begin: &record})
 	return r.sequence
 }
 
@@ -686,35 +666,18 @@ func (r *Recorder) Finish(sequence uint64, status int, failed bool, code string,
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for i := range r.data.RecentRequests {
-		request := &r.data.RecentRequests[i]
-		if request.Sequence != sequence || request.State != "running" {
-			continue
-		}
-		now := time.Now().UTC()
-		cancelled := status == 499
-		if cancelled {
-			failed = false
-		}
-		request.FinishedAt, request.Status, request.ErrorCode = &now, status, code
-		request.Transfer, request.ResponseBytes, request.DurationMillis = stats, responseBytes, duration
-		request.State = "completed"
-		if failed {
-			request.State = "failed"
-		}
-		if cancelled {
-			request.State = "cancelled"
-		}
-		s := &r.data.Sessions[r.sessionIndex(request.Host, request.SessionID)]
-		s.UpdatedAt, s.LastStatus, s.LastError = now, status, code
-		addResult(&s.Totals, failed, cancelled, stats, responseBytes, duration)
-		addResult(&r.data.Totals, failed, cancelled, stats, responseBytes, duration)
-		r.hostTotalsLocked(request.Host, func(t *Totals) { addResult(t, failed, cancelled, stats, responseBytes, duration) })
-		r.addTrafficLocked(now, stats, responseBytes, duration, failed, cancelled)
-		r.revision++
-		r.markDirty()
+	index, ok := r.requests[sequence]
+	if !ok || index < 0 || index >= len(r.data.RecentRequests) {
 		return
 	}
+	request := &r.data.RecentRequests[index]
+	if request.State != "running" {
+		return
+	}
+	now := time.Now().UTC()
+	r.applyFinishLocked(request, status, failed, code, stats, responseBytes, duration, now)
+	record := finishRecord{Sequence: sequence, Status: status, Failed: failed, Code: code, Stats: stats, ResponseBytes: responseBytes, DurationMillis: duration, FinishedAt: now}
+	r.enqueueEventLocked(logEvent{Kind: eventFinish, Finish: &record})
 }
 
 // AttachCapture links an optional content capture without moving payloads into
@@ -725,14 +688,13 @@ func (r *Recorder) AttachCapture(sequence uint64, id string) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for i := range r.data.RecentRequests {
-		if r.data.RecentRequests[i].Sequence == sequence {
-			r.data.RecentRequests[i].CaptureID = id
-			r.revision++
-			r.markDirty()
-			return
-		}
+	index, ok := r.requests[sequence]
+	if !ok {
+		return
 	}
+	r.data.RecentRequests[index].CaptureID = id
+	record := captureRecord{Sequence: sequence, ID: id}
+	r.enqueueEventLocked(logEvent{Kind: eventCapture, Capture: &record})
 }
 
 func addResult(t *Totals, failed, cancelled bool, stats transfer.Stats, responseBytes, duration int64) {
@@ -752,10 +714,11 @@ func addResult(t *Totals, failed, cancelled bool, stats transfer.Stats, response
 }
 
 func (r *Recorder) sessionIndex(host, id string) int {
-	for i := range r.data.Sessions {
-		if r.data.Sessions[i].Host == host && r.data.Sessions[i].ID == id {
-			return i
-		}
+	if r.sessions == nil {
+		return -1
+	}
+	if index, ok := r.sessions[sessionKey(host, id)]; ok {
+		return index
 	}
 	return -1
 }
@@ -812,6 +775,12 @@ func (r *Recorder) markDirty() {
 	}
 }
 
+func (r *Recorder) scheduleRetry() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.markDirty()
+}
+
 func (r *Recorder) startWorker() {
 	go r.run()
 }
@@ -825,6 +794,10 @@ func (r *Recorder) run() {
 		}
 		r.flush(true)
 		r.mu.Lock()
+		if r.writer != nil {
+			_ = r.writer.Close()
+			r.writer = nil
+		}
 		if r.lock != nil {
 			_ = r.lock.Close()
 			r.lock = nil
@@ -855,39 +828,74 @@ func (r *Recorder) run() {
 	}
 }
 
-// flush writes the newest retained snapshot if it has not already been
-// persisted. Only the worker calls it, except for the synchronous startup
-// write performed by Open before the worker exists. Persistence failures stay
-// visible in Snapshot and are retried on the next interval.
 func (r *Recorder) flush(final bool) {
 	r.mu.Lock()
-	if r.path == "" || (r.closed && !final) || r.revision == r.written {
+	if r.path == "" || (r.closed && !final) || (!final && len(r.pending) == 0 && !r.unsynced) {
 		r.mu.Unlock()
 		return
 	}
-	snapshot := r.data
-	snapshot.Sessions = append([]Session{}, r.data.Sessions...)
-	snapshot.RecentRequests = append([]Request{}, r.data.RecentRequests...)
-	snapshot.HostTotals = make(map[string]Totals, len(r.data.HostTotals))
-	for host, totals := range r.data.HostTotals {
-		snapshot.HostTotals[host] = totals
-	}
-	snapshot.Traffic.Hourly.Buckets = append([]TrafficBucket{}, r.data.Traffic.Hourly.Buckets...)
-	snapshot.Traffic.Daily.Buckets = append([]TrafficBucket{}, r.data.Traffic.Daily.Buckets...)
+	batch := append([]logEvent{}, r.pending...)
+	r.pending = nil
 	revision := r.revision
+	sequence := r.sequence
+	snapshot := snapshotWithoutRequests(r.data)
 	path, write := r.path, r.write
+	appendRecord := r.appendRecord
+	syncRecords := r.syncRecords
 	r.mu.Unlock()
 
-	err := write(path, snapshot)
-
-	r.mu.Lock()
-	if err != nil {
-		r.data.PersistenceError = true
-	} else {
-		r.data.PersistenceError = false
-		if revision > r.written {
-			r.written = revision
+	var appendErr error
+	applied := 0
+	for index := range batch {
+		payload, err := marshalEvent(batch[index])
+		if err != nil {
+			appendErr = err
+			break
 		}
+		if _, err := appendRecord(payload); err != nil {
+			appendErr = err
+			break
+		}
+		applied++
+	}
+	var syncErr error
+	if appendErr == nil && (applied > 0 || final) {
+		syncErr = syncRecords()
+	}
+	if appendErr != nil || syncErr != nil {
+		r.mu.Lock()
+		if appendErr != nil && applied < len(batch) {
+			r.pending = append(batch[applied:], r.pending...)
+		}
+		if syncErr != nil {
+			r.unsynced = true
+		}
+		r.data.PersistenceError = true
+		r.mu.Unlock()
+		if final {
+			if err := write(path, manifestFromSnapshot(snapshot, sequence)); err != nil {
+				r.mu.Lock()
+				r.data.PersistenceError = true
+				r.mu.Unlock()
+			}
+			return
+		}
+		r.scheduleRetry()
+		return
+	}
+	r.mu.Lock()
+	r.unsynced = false
+	r.data.PersistenceError = false
+	if revision > r.written {
+		r.written = revision
 	}
 	r.mu.Unlock()
+	if !final {
+		return
+	}
+	if err := write(path, manifestFromSnapshot(snapshot, sequence)); err != nil {
+		r.mu.Lock()
+		r.data.PersistenceError = true
+		r.mu.Unlock()
+	}
 }

@@ -8,11 +8,11 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"path/filepath"
 	"strconv"
 	"strings"
 
 	"deltarelay/internal/protocol"
+	"deltarelay/internal/segmentlog"
 )
 
 // ValidRoute is shared with the credential-bearing dashboard proxy. It accepts
@@ -220,6 +220,79 @@ func (s *Store) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 var errOffsetOutOfRange = errors.New("inspection offset out of range")
 
+type spanReader struct {
+	store      *Store
+	extents    []artifactExtent
+	index      int
+	payload    []byte
+	payloadPos int
+	skip       int
+	remaining  int64
+}
+
+func (s *Store) newSpanReader(extents []artifactExtent, offset, length int64) (*spanReader, error) {
+	r := &spanReader{store: s, extents: extents, remaining: length}
+	var position int64
+	for index, extent := range extents {
+		end := position + extent.Length
+		if offset < end {
+			r.index = index
+			r.skip = int(offset - position)
+			return r, nil
+		}
+		position = end
+	}
+	if length == 0 && offset == position {
+		return r, nil
+	}
+	return nil, errOffsetOutOfRange
+}
+
+func (r *spanReader) load() error {
+	if r.index >= len(r.extents) {
+		return io.ErrUnexpectedEOF
+	}
+	extent := r.extents[r.index]
+	payload, err := segmentlog.ReadAt(r.store.packPath(), segmentlog.Position{Segment: extent.Segment, Offset: extent.Offset, Length: extent.Length})
+	if err != nil {
+		return err
+	}
+	if int64(len(payload)) != extent.Length {
+		return errors.New("short inspection artifact")
+	}
+	r.payload = payload
+	if r.skip > 0 {
+		r.payloadPos = r.skip
+		r.skip = 0
+	} else {
+		r.payloadPos = 0
+	}
+	r.index++
+	return nil
+}
+
+func (r *spanReader) Read(p []byte) (int, error) {
+	if r.remaining <= 0 {
+		return 0, io.EOF
+	}
+	for r.payload == nil || r.payloadPos >= len(r.payload) {
+		if r.payload != nil && r.payloadPos >= len(r.payload) && r.skip == 0 && r.index >= len(r.extents) {
+			return 0, io.ErrUnexpectedEOF
+		}
+		if err := r.load(); err != nil {
+			return 0, err
+		}
+	}
+	limit := len(p)
+	if int64(limit) > r.remaining {
+		limit = int(r.remaining)
+	}
+	n := copy(p[:limit], r.payload[r.payloadPos:])
+	r.payloadPos += n
+	r.remaining -= int64(n)
+	return n, nil
+}
+
 func (s *Store) artifactReader(id string, a Artifact, decode bool, decodedSize, offset int64) (io.Reader, func(), int64, error) {
 	if a.CapturedBytes == 0 {
 		if offset > 0 {
@@ -227,50 +300,38 @@ func (s *Store) artifactReader(id string, a Artifact, decode bool, decodedSize, 
 		}
 		return strings.NewReader(""), func() {}, 0, nil
 	}
-	f, err := privateFile(filepath.Join(s.config.Dir, id, a.ID+".bin"), 1<<30)
+	extents, _, err := s.artifactExtents(id, a.ID)
 	if err != nil {
 		return nil, nil, 0, err
 	}
-	closeReader := func() { _ = f.Close() }
-	info, err := f.Stat()
-	if err != nil || info.Size() < a.CapturedBytes {
-		closeReader()
-		return nil, nil, 0, errors.New("short inspection artifact")
-	}
-	var reader io.Reader
 	total := a.CapturedBytes
 	if decode && a.Encoding == "gzip" {
 		if a.Truncated || a.WriteError || a.CapturedBytes != a.SourceBytes || !a.Complete || decodedSize < 0 || decodedSize > protocol.MaxUploadBatchBytes {
-			closeReader()
 			return nil, nil, 0, errors.New("incomplete compressed artifact")
 		}
-		gz, err := gzip.NewReader(io.LimitReader(f, a.CapturedBytes))
+		reader, err := s.newSpanReader(extents, 0, a.CapturedBytes)
 		if err != nil {
-			closeReader()
 			return nil, nil, 0, err
 		}
-		reader, total = io.LimitReader(gz, decodedSize), decodedSize
-		closeReader = func() { _ = gz.Close(); _ = f.Close() }
-	} else {
-		if offset > total {
-			closeReader()
-			return nil, nil, 0, errOffsetOutOfRange
-		}
-		if _, err := f.Seek(offset, io.SeekStart); err != nil {
-			closeReader()
+		gz, err := gzip.NewReader(io.LimitReader(reader, a.CapturedBytes))
+		if err != nil {
 			return nil, nil, 0, err
 		}
-		reader = io.LimitReader(f, total-offset)
+		limited := io.LimitReader(gz, decodedSize)
+		if offset > 0 {
+			if _, err := io.CopyN(io.Discard, limited, offset); err != nil {
+				_ = gz.Close()
+				return nil, nil, 0, errOffsetOutOfRange
+			}
+		}
+		return limited, func() { _ = gz.Close() }, decodedSize, nil
 	}
 	if offset > total {
-		closeReader()
 		return nil, nil, 0, errOffsetOutOfRange
 	}
-	if decode && a.Encoding == "gzip" && offset > 0 {
-		if _, err := io.CopyN(io.Discard, reader, offset); err != nil {
-			closeReader()
-			return nil, nil, 0, err
-		}
+	reader, err := s.newSpanReader(extents, offset, total-offset)
+	if err != nil {
+		return nil, nil, 0, err
 	}
-	return reader, closeReader, total, nil
+	return reader, func() {}, total, nil
 }

@@ -40,7 +40,7 @@ func gatewayCommand(ctx context.Context, args []string, stderr io.Writer) error 
 	batch := flags.Int("batch-bytes", client.DefaultBatchBytes, "upload batch size; shrinks after failures")
 	recovery := bindRecovery(flags, true)
 	quiet := flags.Bool("quiet", false, "disable per-request metadata-only statistics logs")
-	statsFile := flags.String("stats-file", defaultEnv("DELTARELAY_STATS_FILE", defaultStatsFile), "private bounded session statistics; empty disables persistence")
+	statsFile := flags.String("stats-file", defaultEnv("DELTARELAY_STATS_FILE", defaultStatsFile), "private session statistics manifest; empty disables persistence")
 	historyHost := flags.String("history-host", defaultEnv("DELTARELAY_HISTORY_HOST", "local"), "label for the remote host that carries this gateway's traffic")
 	serviceFile := flags.String("opencode-service-file", "", "private local OpenCode service registration for saved API-key names (no remote collection)")
 	captureDir := flags.String("capture-dir", defaultEnv("DELTARELAY_CAPTURE_DIR", defaultCaptureDir), "private request/payload captures (sensitive prompts/code); empty disables capture")
