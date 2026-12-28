@@ -235,7 +235,7 @@ controls.
   attach-only/v2 support (0.34.6 was checked). The supervisor starts the shared
   loopback gate; Varro must not manage a separate OpenCode server.
 - **OpenChamber integration (optional):** Ubuntu/Debian with a graphical session,
-  OpenChamber Desktop 2.7.2 from the official `.deb`, `curl`, and a private local
+  OpenChamber Desktop 2.12.1 from the official `.deb`, `curl`, and a private local
   token. The supervisor gate and OpenCode service must be healthy. The package
   does not configure or start OpenChamber by itself.
 
