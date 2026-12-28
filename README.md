@@ -414,9 +414,9 @@ input and sync again to measure reuse; use a subcommand's `-h` for options.
 
 ## Development
 
-For the issue, worktree, branch, verification and delivery process, see
-[development workflow](DEVELOPMENT_WORKFLOW.md). Behavior changes follow the
-issue and worktree flow; documentation-only changes can go directly to `dev`.
+Behavior changes follow the issue and worktree flow; documentation-only changes
+can go directly to `dev`. Delivery to `main` is described in
+[releases and profiles](docs/RELEASE.md#development-and-production).
 
 For the manual `.release` build, production and isolated development profiles,
 the portable tarball, and the source/release parity workflow, see
@@ -441,7 +441,6 @@ are opt-in.
 
 ## Documentation
 
-- [Development workflow](DEVELOPMENT_WORKFLOW.md)
 - [OpenCode Desktop and remote computer setup](docs/SETUP.md)
 - [OpenChamber + DeltaRelay](docs/OPENCHAMBER.md)
 - [Varro + VS Code integration](docs/VARRO_VSCODE.md)

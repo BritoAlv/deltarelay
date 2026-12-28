@@ -84,9 +84,17 @@ and `git status --short`.
 
 ## Git workflow
 
-Commit messages follow Conventional Commits, for example
-`feat(dashboard): ...`, `fix(gateway): ...`, or `docs: ...`.
+Commit messages follow Conventional Commits and reference the tracking issue,
+for example `feat(dashboard): ...` or `docs: ...` in the subject and `Refs #<issue>`
+in the body:
 
-Documentation-only changes can be committed directly to `dev`; behavior
-changes follow the issue and worktree flow. To know how to do the development
-workflow, read [`DEVELOPMENT_WORKFLOW.md`](DEVELOPMENT_WORKFLOW.md).
+```bash
+git commit -m "feat(<scope>): describe the change" -m "Refs #<issue>"
+```
+
+Documentation-only changes can be committed directly to `dev`. Behavior changes
+use a Gitea issue and a `feature/<name>` worktree created from `dev`. Keep
+worktrees under `${XDG_STATE_HOME:-$HOME/.local/state}/<repo>/worktrees/`, move
+the OpenCode session into the worktree, and move it back to the main checkout
+before removing the worktree. Merge the feature branch into `dev`, then deliver
+`dev` to `main` as described in [the release guide](docs/RELEASE.md#build-and-update).
