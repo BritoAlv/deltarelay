@@ -61,6 +61,7 @@ hiddenimports = [name for name in hiddenimports
 
 datas = [
     (str(DEPLOY / 'openchamber' / 'start-openchamber.sh'), 'openchamber'),
+    (str(DEPLOY / 'openchamber' / 'register_bridge.py'), 'openchamber'),
     (str(upstreams), 'release_data/configs'),
 ]
 datas += [(str(REMOTE / name), 'release_data/remote') for name in REMOTE_BINARIES]

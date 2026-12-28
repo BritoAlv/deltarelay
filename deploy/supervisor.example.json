@@ -47,7 +47,8 @@
       "env": {
         "DELTARELAY_OPENCHAMBER_STATE": "/home/YOU/.local/state/deltarelay/openchamber",
         "DELTARELAY_GATE_URL": "http://127.0.0.1:18789",
-        "DELTARELAY_LOCAL_AUTH_FILE": "/home/YOU/.config/deltarelay/local.token"
+        "DELTARELAY_LOCAL_AUTH_FILE": "/home/YOU/.config/deltarelay/local.token",
+        "DELTARELAY_OPENCODE_CONFIG_DIR": "/home/YOU/.config/opencode"
       }
     }
   }

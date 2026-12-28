@@ -448,6 +448,13 @@ def seed_production(*, source=None, out, provider_out, project_root=None,
         component['command'] = command
     openchamber = components.get('openchamber')
     if isinstance(openchamber, dict):
+        environment = openchamber.get('env')
+        if not isinstance(environment, dict):
+            raise ProfileToolError('openchamber component has no env table')
+        config_dir = environment.get('DELTARELAY_OPENCODE_CONFIG_DIR')
+        if not isinstance(config_dir, str) or not posixpath.isabs(config_dir):
+            raise ProfileToolError(
+                'openchamber env requires an absolute DELTARELAY_OPENCODE_CONFIG_DIR')
         openchamber['command'] = ['@openchamber']
 
     provider, remote_root = _convert_provider(provider_raw)
