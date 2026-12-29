@@ -49,14 +49,14 @@ install-cli:
 uninstall-cli:
 	uv run ./deltarelay install-cli --uninstall
 
-# Manual release: installs into .release and writes dist/deltarelay-<id>-*.tar.gz.
-# Never writes bin/ or a production checkout.
+# Manual release: requires explicit RELEASE_OUT and RELEASE_DIST paths; no
+# output defaults. Never writes bin/ or a production checkout.
 release:
-	python3 tools/release.py
+	python3 tools/release.py --out "$(RELEASE_OUT)" --dist "$(RELEASE_DIST)"
 
-# Same build without the portable tarball (keeps .release/current only).
+# Same build without the portable tarball; requires explicit RELEASE_OUT.
 release-local:
-	python3 tools/release.py --skip-dist
+	python3 tools/release.py --out "$(RELEASE_OUT)" --skip-dist
 
 # Isolated, pinned PyInstaller environment used by tools/release.py.
 release-deps:

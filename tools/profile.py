@@ -147,7 +147,7 @@ def create_test_profile(*, root=None, workspace=None, opencode_service_file=None
     """
     repo_root = _absolute(repo_root)
     root = _absolute(root or repo_root / '.runtime/profiles/release-test')
-    workspace = _absolute(workspace or repo_root)
+    workspace = _absolute(workspace) if workspace else None
     release_root = _absolute(release_root or repo_root / '.release')
     service_file = _absolute(opencode_service_file) if opencode_service_file else None
 
@@ -204,13 +204,16 @@ def create_test_profile(*, root=None, workspace=None, opencode_service_file=None
         },
     }
     if service_file is not None:
+        gate_command = [
+            '@engine', 'gate', '--listen', f'127.0.0.1:{TEST_GATE_PORT}',
+            '--service-file', str(service_file), '--gateway', gateway_url,
+            '--local-token-file', str(local_token),
+        ]
+        if workspace is not None:
+            gate_command.extend(('--workspace-directory', str(workspace)))
+        gate_command.extend(('--health-cache', '2s'))
         components['gate'] = {
-            'command': [
-                '@engine', 'gate', '--listen', f'127.0.0.1:{TEST_GATE_PORT}',
-                '--service-file', str(service_file), '--gateway', gateway_url,
-                '--local-token-file', str(local_token),
-                '--workspace-directory', str(workspace), '--health-cache', '2s',
-            ],
+            'command': gate_command,
             'pid_file': str(state / 'gate.pid'),
             'port': TEST_GATE_PORT,
         }
@@ -227,11 +230,12 @@ def create_test_profile(*, root=None, workspace=None, opencode_service_file=None
         'relay_token_file': str(relay_token),
         'local_token_file': str(local_token),
         'relay_state_file': str(state / 'relay-state.json'),
-        'opencode_directory': str(workspace),
         'usage_sample_interval': 0,
-        'setup': {'project': str(repo_root), 'config_file': str(config_file)},
+        'setup': {'config_file': str(config_file)},
         'components': components,
     }
+    if workspace is not None:
+        config['opencode_directory'] = str(workspace)
     if service_file is not None:
         config['opencode_service_file'] = str(service_file)
 
@@ -269,7 +273,7 @@ def create_test_profile(*, root=None, workspace=None, opencode_service_file=None
         'local_token': str(local_token),
         'relay_token': str(relay_token),
         'upstreams': str(upstreams),
-        'workspace': str(workspace),
+        'workspace': str(workspace) if workspace is not None else None,
         'opencode_service_file': str(service_file) if service_file else None,
         'release_root': str(release_root),
         'release_binary': str(release_binary),
@@ -283,7 +287,8 @@ def create_test_profile(*, root=None, workspace=None, opencode_service_file=None
     report('Release test profile ready.')
     report(f'  config:     {config_file}')
     report(f'  profile:    {state}')
-    report(f'  workspace:  {workspace}')
+    if workspace is not None:
+        report(f'  workspace:  {workspace}')
     report(f'  ports:      relay {TEST_RELAY_PORT}, gateway {TEST_GATEWAY_PORT}, '
            f'dashboard {TEST_DASHBOARD_PORT}, gate {TEST_GATE_PORT}')
     report(f'  remote:     {TEST_REMOTE_HOST}:{TEST_REMOTE_DIRECTORY} '
@@ -429,7 +434,7 @@ def seed_production(*, source=None, out, provider_out, project_root=None,
     remote = supervisor['remote']
     remote['command'] = ['@provider-ssh']
     remote['config_file'] = str(provider_out)
-    supervisor['setup'] = {'project': str(project_root), 'config_file': str(out)}
+    supervisor['setup'] = {'config_file': str(out)}
 
     components = supervisor.get('components')
     if not isinstance(components, dict):
@@ -506,7 +511,8 @@ def _parser():
         description='Write an isolated config, state directory, tokens, and upstream catalog.')
     test.add_argument('--root', type=Path,
                       help='profile root (default: <repo>/.runtime/profiles/release-test)')
-    test.add_argument('--workspace', type=Path, help='OpenCode workspace (default: repository root)')
+    test.add_argument('--workspace', type=Path,
+                      help='explicit OpenCode workspace for plugin checks')
     test.add_argument('--opencode-service-file', type=Path,
                       help='existing OpenCode service registration used read-only by gate/dashboard')
     test.add_argument('--release-root', type=Path,

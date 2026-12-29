@@ -68,10 +68,8 @@ class TestProfileTest(ProfileToolTestCase):
         self.assertEqual(config['gateway_url'], 'http://127.0.0.1:19788')
         self.assertEqual(config['gate_url'], 'http://127.0.0.1:19799')
         self.assertEqual(config['usage_sample_interval'], 0)
-        self.assertEqual(config['setup'], {
-            'project': str(self.repo),
-            'config_file': str(config_file),
-        })
+        self.assertEqual(config['setup'], {'config_file': str(config_file)})
+        self.assertNotIn('opencode_directory', config)
         self.assertEqual(set(config['components']), {'dashboard', 'gateway'})
         self.assertNotIn('opencode_service_file', config)
 
@@ -137,14 +135,31 @@ class TestProfileTest(ProfileToolTestCase):
         config = read_config(created['config'])
 
         self.assertEqual(config['opencode_service_file'], str(service))
+        self.assertNotIn('opencode_directory', config)
         gate = config['components']['gate']
         self.assertEqual(gate['port'], 19799)
         self.assertEqual(gate['command'][gate['command'].index('--service-file') + 1], str(service))
+        self.assertNotIn('--workspace-directory', gate['command'])
         for name in ('dashboard', 'gateway'):
             command = config['components'][name]['command']
             self.assertEqual(command[command.index('--opencode-service-file') + 1], str(service))
         self.assertEqual(service.read_text(), '{"version": 1, "port": 9000}\n')
         self.assert_private_file(service)
+
+    def test_explicit_workspace_is_used_for_plugin_checks(self):
+        service = self.root / 'service.json'
+        write_config(service, {'version': 1, 'port': 9000})
+        workspace = self.root / 'workspace'
+        workspace.mkdir()
+        created = profile_tool.create_test_profile(
+            root=self.root / 'profile', repo_root=self.repo, workspace=workspace,
+            opencode_service_file=service, report=lambda _: None)
+        config = read_config(created['config'])
+
+        self.assertEqual(config['opencode_directory'], str(workspace))
+        gate = config['components']['gate']
+        self.assertEqual(gate['command'][gate['command'].index('--workspace-directory') + 1],
+                         str(workspace))
 
     def test_refuses_overwrite_until_forced_and_regenerates_tokens(self):
         args = dict(root=self.root / 'profile', repo_root=self.repo, report=lambda _: None)
@@ -282,10 +297,7 @@ class ProductionSeedTest(ProfileToolTestCase):
         self.assertEqual(config['opencode_directory'], '/live')
         self.assertEqual(config['usage_sample_interval'], 3600)
         self.assertEqual(config['vscode'], self.supervisor['vscode'])
-        self.assertEqual(config['setup'], {
-            'project': str(self.repo),
-            'config_file': str(self.out),
-        })
+        self.assertEqual(config['setup'], {'config_file': str(self.out)})
         self.assertEqual(config['remote'], {
             'command': ['@provider-ssh'],
             'config_file': str(self.provider_out),

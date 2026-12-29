@@ -5,7 +5,7 @@ Build through ``tools/release.py``, which cross-builds the remote helpers and
 points ``DELTARELAY_REMOTE_DIR`` at them::
 
     make release-deps
-    python3 tools/release.py
+    python3 tools/release.py --out /path/to/.release --dist /path/to/dist
 
 Manual build from the repository root with an isolated environment:
 
