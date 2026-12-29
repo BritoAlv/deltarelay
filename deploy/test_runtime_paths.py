@@ -266,13 +266,29 @@ class RuntimePathsTest(unittest.TestCase):
         self.assertEqual(Path(config['project_root']), PROJECT)
         self.assertEqual(Path(config['setup']['project']), PROJECT)
         self.assertEqual(Path(config['profile']), self.root / 'state/deltarelay')
-        self.assertEqual(Path(config['opencode_directory']), PROJECT)
+        self.assertNotIn('opencode_directory', config)
+        self.assertNotIn('--workspace-directory', config['components']['gate']['command'])
         self.assertEqual(config['components']['dashboard']['command'][0], '@engine')
         command = config['components']['dashboard']['command']
         self.assertEqual(command[command.index('--assets') + 1], '@assets')
         resolved = runtime_paths.resolve_config(config, path)
         self.assertEqual(resolved['components']['dashboard']['command'][0], str(PROJECT / 'bin/deltarelay'))
         validate(resolved)
+
+    def test_create_config_uses_only_an_explicit_workspace(self):
+        path = self.root / 'config/supervisor.toml'
+        workspace = self.root / 'workspace'
+        workspace.mkdir()
+        with patch.dict(os.environ, {'XDG_STATE_HOME': str(self.root / 'state')}), \
+                patch.object(runtime_paths, 'frozen', return_value=False):
+            onboarding.create_config(PROJECT, path, workspace=workspace)
+        config = read_config(path)
+        self.assertEqual(Path(config['opencode_directory']), workspace)
+        gate = config['components']['gate']['command']
+        self.assertEqual(gate[gate.index('--workspace-directory') + 1], str(workspace))
+        with self.assertRaisesRegex(ProviderError, '^absolute_private_paths_required$'):
+            onboarding.create_config(PROJECT, self.root / 'relative.toml', workspace='relative/workspace')
+        self.assertFalse((self.root / 'relative.toml').exists())
 
     def test_frozen_create_config_uses_release_state_and_config_directory_tokens(self):
         release = self.root / 'release'
@@ -293,13 +309,15 @@ class RuntimePathsTest(unittest.TestCase):
         config = read_config(path)
         self.assertEqual(config['name'], 'default')
         self.assertEqual(Path(config['project_root']), release)
-        self.assertEqual(Path(config['setup']['project']), release)
+        self.assertEqual(config['setup'], {'config_file': str(path)})
         self.assertEqual(Path(config['profile']), release / 'state/default')
         self.assertEqual(Path(config['relay_token_file']), path.parent / 'relay.token')
         self.assertEqual(Path(config['local_token_file']), path.parent / 'local.token')
-        self.assertEqual(Path(config['opencode_directory']), work)
+        self.assertNotIn('opencode_directory', config)
+        self.assertNotIn('--workspace-directory', config['components']['gate']['command'])
         self.assertTrue((path.parent / 'upstreams.json').is_file())
         self.assertEqual(config['components']['dashboard']['command'][0], '@engine')
+        validate(config)
 
     def test_frozen_install_cli_manages_only_its_own_symlink(self):
         bin_dir = self.root / 'bin'

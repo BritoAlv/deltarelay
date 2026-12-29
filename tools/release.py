@@ -1,23 +1,27 @@
 #!/usr/bin/env python3
 """Build a manual, portable DeltaRelay release.
 
-Produces an installed tree under ``.release`` by default::
+The installed release root and tarball directory are explicit arguments; this
+tool has no default output locations. The installed tree contains::
 
-    .release/versions/<id>/bin/deltarelay         # native launcher
-    .release/versions/<id>/bin/deltarelay-python  # PyInstaller bundle
-    .release/versions/<id>/bin/deltarelay-engine  # Go engine
-    .release/current -> versions/<id>
+    <out>/versions/<id>/bin/deltarelay         # native launcher
+    <out>/versions/<id>/bin/deltarelay-python  # PyInstaller bundle
+    <out>/versions/<id>/bin/deltarelay-engine  # Go engine
+    <out>/versions/<id>/plugin/opencode-deltarelay/package.json
+    <out>/versions/<id>/plugin/opencode-deltarelay/index.mjs
+    <out>/current -> versions/<id>
 
-and a portable tarball under ``dist/``::
+and, unless ``--skip-dist`` is given, a portable tarball under ``--dist``::
 
-    dist/deltarelay-<id>-linux-amd64.tar.gz
+    <dist>/deltarelay-<id>-linux-amd64.tar.gz
 
 The launcher sanitizes inherited PyInstaller state before executing its sibling
-one-file bundle. All three binaries are self-contained: the dashboard is
-embedded in the Go engine and the PyInstaller bundle carries the supervisor,
-providers, OpenChamber launcher, and cross-built remote helpers. Never write
-``bin/`` and never run this against a production checkout; only the dashboard
-build touches ``web/dist`` in this worktree so the Go embed can pick it up.
+one-file bundle. All release artifacts are self-contained: the dashboard is
+embedded in the Go engine, the PyInstaller bundle carries the supervisor,
+providers, OpenChamber launcher, and cross-built remote helpers, and the
+OpenCode plugin ships in the release tree. Never write ``bin/`` and never run
+this against a production checkout; only the dashboard build touches
+``web/dist`` in this worktree so the Go embed can pick it up.
 
 The PyInstaller environment is separate and pinned::
 
@@ -42,8 +46,10 @@ from pathlib import Path
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_OUT = REPO_ROOT / '.release'
-DEFAULT_DIST = REPO_ROOT / 'dist'
+PLUGIN_SOURCE = REPO_ROOT / 'integration' / 'opencode'
+PLUGIN_RELEASE_DIR = Path('plugin') / 'opencode-deltarelay'
+PLUGIN_FILES = ('package.json', 'index.mjs')
+PLUGIN_MODE = 0o644
 DEFAULT_KEEP = 3
 
 REQUIRED_PAGES = (
@@ -76,7 +82,8 @@ temporary paths are cleared first.
 
 The first run creates configuration and state under the extracted folder
 (config/deltarelay/ and state/). Open the dashboard and use its setup flow to
-install the remote component.
+install the remote component. The OpenCode plugin is packaged under
+plugin/opencode-deltarelay next to bin/.
 
 Nothing else is required on this machine: no Python, Go, Node.js, source
 checkout, or package manager. The remote side needs Linux with SSH access
@@ -271,10 +278,27 @@ def build_bundle(staging: Path) -> None:
     target.chmod(0o700)
 
 
+def build_plugin(staging: Path) -> None:
+    target = staging / PLUGIN_RELEASE_DIR
+    target.mkdir(parents=True, exist_ok=True)
+    for name in PLUGIN_FILES:
+        source = PLUGIN_SOURCE / name
+        if not source.is_file():
+            raise ReleaseError(f'missing OpenCode plugin file: {source}')
+        destination = target / name
+        shutil.copy2(source, destination)
+        destination.chmod(PLUGIN_MODE)
+
+
 def verify_installed_version(version_dir: Path) -> None:
     actual = sorted(str(path.relative_to(version_dir))
                     for path in version_dir.rglob('*') if path.is_file())
-    expected = ['bin/deltarelay', 'bin/deltarelay-engine', 'bin/deltarelay-python']
+    expected = sorted([
+        'bin/deltarelay',
+        'bin/deltarelay-engine',
+        'bin/deltarelay-python',
+        *(str(PLUGIN_RELEASE_DIR / name) for name in PLUGIN_FILES),
+    ])
     if actual != expected:
         raise ReleaseError(f'{version_dir} must contain only {expected}, '
                            f'found {actual}')
@@ -296,6 +320,15 @@ def install_version(staging: Path, out: Path, version_id: str, keep: int) -> Pat
         target = version_bin / name
         shutil.copy2(source, target)
         target.chmod(0o700)
+    version_plugin = version_dir / PLUGIN_RELEASE_DIR
+    version_plugin.mkdir(parents=True, exist_ok=True)
+    for name in PLUGIN_FILES:
+        source = staging / PLUGIN_RELEASE_DIR / name
+        if not source.is_file():
+            raise ReleaseError(f'missing staged plugin file: {source}')
+        target = version_plugin / name
+        shutil.copy2(source, target)
+        target.chmod(PLUGIN_MODE)
     verify_installed_version(version_dir)
 
     current = out / 'current'
@@ -329,11 +362,17 @@ def prune_versions(versions_dir: Path, current_version: Path, keep: int) -> None
 
 
 def tarball_members(version_dir: Path):
-    return (
+    members = [
         ('deltarelay/bin/deltarelay', version_dir / 'bin' / 'deltarelay', 0o755),
         ('deltarelay/bin/deltarelay-python', version_dir / 'bin' / 'deltarelay-python', 0o755),
         ('deltarelay/bin/deltarelay-engine', version_dir / 'bin' / 'deltarelay-engine', 0o755),
+    ]
+    members.extend(
+        (f'deltarelay/{PLUGIN_RELEASE_DIR.as_posix()}/{name}',
+         version_dir / PLUGIN_RELEASE_DIR / name, PLUGIN_MODE)
+        for name in PLUGIN_FILES
     )
+    return tuple(members)
 
 
 def write_dist(version_dir: Path, dist_dir: Path, version_id: str,
@@ -388,13 +427,19 @@ def verify_tarball(tarball: Path, expected) -> None:
         raise ReleaseError(f'cannot verify {tarball}: {exc}') from exc
 
 
+def output_path(value):
+    if not value or not value.strip():
+        raise argparse.ArgumentTypeError('path must not be empty')
+    return Path(value).expanduser()
+
+
 def parse_args(argv):
     parser = argparse.ArgumentParser(
         description='Build a manual DeltaRelay release (never touches bin/ or production).')
-    parser.add_argument('--out', type=Path, default=DEFAULT_OUT,
-                        help=f'installed release root (default: {DEFAULT_OUT})')
-    parser.add_argument('--dist', type=Path, default=DEFAULT_DIST,
-                        help=f'portable tarball directory (default: {DEFAULT_DIST})')
+    parser.add_argument('--out', type=output_path, required=True,
+                        help='explicit installed release root')
+    parser.add_argument('--dist', type=output_path,
+                        help='explicit portable tarball directory (required unless --skip-dist)')
     parser.add_argument('--keep', type=int, default=DEFAULT_KEEP,
                         help=f'versions to retain under <out>/versions (default: {DEFAULT_KEEP})')
     parser.add_argument('--skip-dist', action='store_true',
@@ -406,13 +451,16 @@ def parse_args(argv):
     args = parser.parse_args(argv)
     if args.keep < 1:
         parser.error('--keep must be at least 1')
-    args.out = args.out.expanduser().resolve()
-    args.dist = args.dist.expanduser().resolve()
+    if not args.skip_dist and args.dist is None:
+        parser.error('--dist is required unless --skip-dist is used')
+    args.out = args.out.resolve()
+    args.dist = args.dist.resolve() if args.dist is not None else None
     if args.version_id and not VERSION_ID_PATTERN.match(args.version_id):
         parser.error('--version-id must be a safe path segment '
                      '(letters, digits, dot, underscore, dash)')
-    if args.out == (REPO_ROOT / 'bin').resolve() or (REPO_ROOT / 'bin').resolve() in args.out.parents:
-        parser.error('--out must not be <repo>/bin; releases live under .release')
+    bin_dir = (REPO_ROOT / 'bin').resolve()
+    if args.out == bin_dir or bin_dir in args.out.parents:
+        parser.error('--out must not be <repo>/bin')
     return args
 
 
@@ -425,7 +473,7 @@ def main(argv=None) -> int:
     build_id = f'{timestamp}-{commit}'
     version_id = args.version_id or build_id
     staging = args.out / '.build' / build_id
-    total = 7 if args.skip_dist else 8
+    total = 8 if args.skip_dist else 9
 
     log(f'DeltaRelay manual release {version_id}')
     log(f'  repository: {REPO_ROOT}')
@@ -473,6 +521,10 @@ def main(argv=None) -> int:
         build_bundle(staging)
 
         number += 1
+        step(number, total, 'OpenCode plugin')
+        build_plugin(staging)
+
+        number += 1
         step(number, total, f'install version {version_id}')
         version_dir = install_version(staging, args.out, version_id, args.keep)
         log(f'    current -> versions/{version_id}')
@@ -506,6 +558,7 @@ def main(argv=None) -> int:
     log(f'  launcher: {launcher} ({launcher.stat().st_size / (1 << 20):.1f} MiB)')
     log(f'  bundle:   {bundle} ({bundle.stat().st_size / (1 << 20):.1f} MiB)')
     log(f'  engine:   {engine} ({engine.stat().st_size / (1 << 20):.1f} MiB)')
+    log(f'  plugin:   {version_dir / PLUGIN_RELEASE_DIR}')
     if tarball is not None:
         log(f'  dist:     {tarball} ({tarball.stat().st_size / (1 << 20):.1f} MiB)')
     else:

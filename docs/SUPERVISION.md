@@ -188,10 +188,12 @@ the same identity/state directory as the gateway. Each component can use:
 - Optional `match` arguments for an executable that rewrites its argv (Desktop)
   or that must be distinguished by profile arguments (OpenChamber). Do not use
   broad process matches.
-- Optional top-level `opencode_directory` (absolute path): enables a read-only
-  OpenCode plugin-status check for that exact location. Without it, the map shows
-  plugin loading as unknown. Configuration alone is not proof that the plugin
-  loaded, and plugin status is not proof that provider access works.
+- Optional top-level `opencode_directory` (absolute path): explicitly selects the
+  user workspace whose OpenCode plugin status is checked read-only. It is not
+  derived from the DeltaRelay installation or checkout and may be omitted; without
+  it, the map shows plugin loading as unknown. Configuration alone is not proof
+  that the plugin loaded, and plugin status is not proof that provider access
+  works.
 - Optional top-level `gate_url` (default `http://127.0.0.1:18789`): a literal
   loopback `http://` origin with an explicit port, no credentials, path, query,
   or fragment. Required when `components.gate` is present. Optional top-level

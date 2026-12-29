@@ -119,11 +119,16 @@ def upstreams_source(project):
     raise ProviderError('upstreams_missing')
 
 
-def create_config(project, path):
+def create_config(project, path, *, workspace=None):
     """Create only local onboarding files; never contact or discover a remote."""
     path = Path(path).absolute()
     if path.exists() or path.is_symlink():
         return
+    workspace_directory = None
+    if workspace is not None:
+        workspace_directory = Path(workspace)
+        if '\0' in str(workspace_directory) or not workspace_directory.is_absolute():
+            raise ProviderError('absolute_private_paths_required')
     private_directory(path.parent)
     name = config_name(path)
     if runtime_paths.frozen():
@@ -132,12 +137,10 @@ def create_config(project, path):
             raise ProviderError('release_root_unavailable')
         profile = root / 'state' / name
         config_project = root
-        opencode_directory = Path.cwd().absolute()
     else:
         profile = Path(os.environ.get('XDG_STATE_HOME', str(Path.home() / '.local/state'))) / 'deltarelay'
         profile = profile.absolute()
         config_project = runtime_paths.code_root()
-        opencode_directory = config_project
     private_directory(profile)
     if (profile / 'relay-state.json').exists() or (profile / 'relay-state.json').is_symlink():
         raise ProviderError('identity_already_configured')
@@ -149,15 +152,26 @@ def create_config(project, path):
     private_json(upstreams)
     service_file = (Path(os.environ.get('XDG_STATE_HOME', str(Path.home() / '.local/state'))) /
                     'opencode/service.json').absolute()
+    gate_command = [
+        '@engine', 'gate', '--listen', '127.0.0.1:18789',
+        '--service-file', str(service_file), '--gateway', 'http://127.0.0.1:8788',
+        '--local-token-file', str(local),
+    ]
+    if workspace_directory is not None:
+        gate_command.extend(('--workspace-directory', str(workspace_directory)))
+    gate_command.extend(('--health-cache', '2s'))
+    setup = {'config_file': str(path)}
+    if not runtime_paths.frozen():
+        setup['project'] = str(config_project)
     config = {
         'version': 1, 'name': name, 'project_root': str(config_project), 'profile': str(profile),
         'relay_url': 'http://127.0.0.1:8787', 'gateway_url': 'http://127.0.0.1:8788',
         'gate_url': 'http://127.0.0.1:18789',
         'relay_token_file': str(path.parent / 'relay.token'), 'local_token_file': str(local),
         'relay_state_file': str(profile / 'relay-state.json'),
-        'opencode_service_file': str(service_file), 'opencode_directory': str(opencode_directory),
+        'opencode_service_file': str(service_file),
         'usage_sample_interval': 3600,
-        'setup': {'project': str(config_project), 'config_file': str(path)},
+        'setup': setup,
         'components': {
             'dashboard': {
                 'command': ['@engine', 'dashboard', '--gateway', 'http://127.0.0.1:8788',
@@ -166,10 +180,7 @@ def create_config(project, path):
                 'pid_file': str(profile / 'dashboard.pid'), 'port': 8790,
             },
             'gate': {
-                'command': ['@engine', 'gate', '--listen', '127.0.0.1:18789',
-                            '--service-file', str(service_file), '--gateway', 'http://127.0.0.1:8788',
-                            '--local-token-file', str(local), '--workspace-directory', str(opencode_directory),
-                            '--health-cache', '2s'],
+                'command': gate_command,
                 'pid_file': str(profile / 'gate.pid'), 'port': 18789,
             },
             'gateway': {
@@ -184,6 +195,8 @@ def create_config(project, path):
             },
         },
     }
+    if workspace_directory is not None:
+        config['opencode_directory'] = str(workspace_directory)
     write_config(path, config, exclusive=True)
 
 
@@ -249,7 +262,6 @@ class RemoteSetup:
         return request
 
     def install(self, request):
-        project = Path(self.config['setup']['project'])
         pending = private_json(self.pending) if self.pending.exists() else {
             'request': request, 'state_id': secrets.token_hex(32), 'auto_port': True,
         }
@@ -277,8 +289,15 @@ class RemoteSetup:
             raise ProviderError('unsupported_remote_platform')
         arch = remote_architecture(platform[1])
         with contextlib.ExitStack() as resources:
-            binaries = embedded_remote_binaries(arch) if runtime_paths.frozen() else None
-            if binaries is None:
+            if runtime_paths.frozen():
+                binaries = embedded_remote_binaries(arch)
+                if binaries is None:
+                    raise ProviderError('embedded_tools_missing')
+            else:
+                project_value = self.config['setup'].get('project')
+                if not isinstance(project_value, str) or not project_value:
+                    raise ProviderError('setup_project_required')
+                project = Path(project_value)
                 go = shutil.which('go')
                 if not go:
                     raise ProviderError('setup_go_required')

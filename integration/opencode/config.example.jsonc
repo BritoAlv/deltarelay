@@ -1,11 +1,13 @@
 {
   "$schema": "https://opencode.ai/config.json",
   // Merge this entry LAST into your existing plugins array. Do not replace
-  // unrelated settings. Generate real paths with: node integration/opencode/config.mjs
+  // unrelated settings. Release installs use plugin/opencode-deltarelay inside
+  // the release tree; source development can generate paths with:
+  // node integration/opencode/config.mjs
   // This file is only a template; its placeholders must not be used literally.
   "plugins": [
     {
-      "package": "/absolute/path/to/deltarelay/integration/opencode",
+      "package": "/absolute/path/to/deltarelay/.release/current/plugin/opencode-deltarelay",
       "options": {
         "gateway": "http://127.0.0.1:8788",
         "localTokenFile": "/absolute/path/to/private/local.token",

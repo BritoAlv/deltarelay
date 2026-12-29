@@ -277,7 +277,14 @@ It does not prove a plugin is loaded or that provider account/IP access works.
 
 ## 7. Enable the OpenCode V2 plugin
 
-Generate a config fragment using the paths on **this computer**:
+Release installs package the plugin in the release tree. Point OpenCode at
+`<release-root>/current/plugin/opencode-deltarelay`, for example
+`.release/current/plugin/opencode-deltarelay` for this checkout's release. That
+copy matches the installed relay/gateway version and does not depend on the
+source checkout.
+
+For source-mode development, generate a config fragment using the checkout's
+paths on **this computer**:
 
 ```sh
 node integration/opencode/config.mjs
@@ -289,10 +296,10 @@ working directory. The token path defaults to
 `${XDG_CONFIG_HOME:-$HOME/.config}/deltarelay/local.token`. For a different token
 location, run it with `DELTARELAY_LOCAL_TOKEN_FILE` set to that file's path.
 
-Merge the generated plugin entry **last** into the existing `plugins` array in the
+Merge the plugin entry **last** into the existing `plugins` array in the
 configuration used by the shared OpenCode server, normally
 `${XDG_CONFIG_HOME:-$HOME/.config}/opencode/opencode.jsonc`. Preserve unrelated
-configuration; do not replace that file with the fragment. The generated paths
+configuration; do not replace that file with the fragment. The paths
 are absolute and belong in your private config, **not in the repository**. There
 is no shell expansion of `$HOME` or `~` in the plugin's `localTokenFile` option.
 
@@ -305,7 +312,7 @@ below. Never use its placeholder paths literally:
   "plugins": [
     // Keep your other plugin entries here.
     {
-      "package": "/absolute/path/to/deltarelay/integration/opencode",
+      "package": "/absolute/path/to/deltarelay/.release/current/plugin/opencode-deltarelay",
       "options": {
         "gateway": "http://127.0.0.1:8788",
         "localTokenFile": "/absolute/path/to/private/local.token",
@@ -317,11 +324,11 @@ below. Never use its placeholder paths literally:
 }
 ```
 
-You can copy the entire `integration/opencode` directory to a stable location
-such as `~/.local/share/deltarelay/opencode` and use its absolute path instead.
-No npm install is required. Keep the directory together, including package.json.
-If you move the checkout or copy the plugin elsewhere, rerun that directory's
-`config.mjs` and update only the corresponding plugin entry.
+For an installed release use the packaged `plugin/opencode-deltarelay`
+directory; for source development the checkout's `integration/opencode`
+directory is the explicit source-mode path. No npm install is required. Keep
+the directory together, including `package.json`. If you move the checkout,
+update the source-mode plugin entry or point it at the installed release copy.
 
 OpenCode watches configuration; use `/reload` if you need to force a reload.
 There is no need to restart Desktop, OpenChamber, or TUI merely to apply this
@@ -483,7 +490,7 @@ Common checks:
 | Symptom | Check |
 | --- | --- |
 | Local 401 | Plugin and gateway must read the same private `local.token` |
-| 404 after upgrading DeltaRelay | Deploy the relay, gateway, dashboard, and OpenCode plugin from the same revision. The plugin calls `/proxy` and the relay health route is `/info`; old version-prefixed routes are not aliases. If the profile uses a copied plugin directory, update that copy or point its existing entry at this checkout's `integration/opencode`, then reload that profile. `doctor` cannot verify which plugin OpenCode loaded. |
+| 404 after upgrading DeltaRelay | Deploy the relay, gateway, dashboard, and OpenCode plugin from the same release. The plugin calls `/proxy` and the relay health route is `/info`; old version-prefixed routes are not aliases. Release profiles should point at `<release-root>/current/plugin/opencode-deltarelay`; source-mode profiles may point at `integration/opencode`. Reload that profile after updating the plugin. `doctor` cannot verify which plugin OpenCode loaded. |
 | `doctor` fails | Tunnel/TLS, relay token, server process, and VPS `--upstreams` |
 | 403 | Original API origin/path must match both allowlists |
 | 415 | A provider/model/variant still sends unsupported request encoding |

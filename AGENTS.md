@@ -63,9 +63,10 @@ put tokens in URLs or browser-side environment variables. Update
 
 `main` is the stable branch and the source of release builds; `dev` is the
 integration branch. Production runs from `.release` in the main checkout. Always
-run `make release` or `make release-local` from the main checkout on `main`,
+run `make release RELEASE_OUT=<release-root> RELEASE_DIST=<dist-dir>` or
+`make release-local RELEASE_OUT=<release-root>` from the main checkout on `main`,
 never from a feature worktree: each worktree has its own ignored `.release` and
-cannot update production.
+cannot update production. The release builder has no output-path defaults.
 
 A release switches `.release/current` atomically but does not disturb running
 services; restart the affected services to apply it. Use the isolated
