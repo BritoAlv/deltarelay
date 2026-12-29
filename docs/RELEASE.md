@@ -5,8 +5,9 @@ DeltaRelay can run in two modes:
 - **Source mode** — `uv run ./deltarelay ...` from a checkout. Use it for
   development, debugging, and tests.
 - **Release mode** — `.release/current/bin/deltarelay ...`. Production and the
-  isolated test instance use this mode. The release contains only binaries and
-  configuration; it does not need the source tree at runtime.
+  isolated test instance use this mode. The release contains binaries, the
+  packaged OpenCode plugin, and configuration; it does not need the source tree
+  at runtime.
 
 Both modes read the same portable TOML configuration. The selected profile
 (`--config`) decides the ports, tokens, data directories, and remote host.
@@ -20,6 +21,7 @@ Both modes read the same portable TOML configuration. The selected profile
     bin/deltarelay          # native launcher; clears inherited PyInstaller state
     bin/deltarelay-python   # PyInstaller bundle: CLI, supervisor, SSH provider, OpenChamber
     bin/deltarelay-engine   # Go engine: dashboard (embedded), gate, gateway, relay
+    plugin/opencode-deltarelay/  # packaged OpenCode plugin (package.json, index.mjs)
   config/deltarelay/
     supervisor.toml         # private production profile
     setup-provider.toml     # private SSH provider profile
@@ -30,25 +32,31 @@ tokens, or other runtime data; those stay under `.runtime`.
 
 ## Build and update
 
-Run from a checkout on `main`:
+Run from a checkout on `main` with explicit output locations (the builder has
+no output defaults):
 
 ```sh
 make release-deps   # one-time: pinned PyInstaller in .venv-release
-make release        # installs a new version and writes dist/
-make release-local  # same, without the portable tarball
+make release RELEASE_OUT=/path/to/.release RELEASE_DIST=/path/to/dist
+make release-local RELEASE_OUT=/path/to/.release
 ```
 
-The build compiles the dashboard into the Go engine, builds the Python bundle
-with the embedded remote helpers, creates `.release/versions/<utc>-<sha>/`,
-switches `current` atomically, and keeps the last three versions. It never
-writes `.release/config` or `.runtime`.
+`RELEASE_OUT` is the installed release root and `RELEASE_DIST` is the portable
+tarball directory; both are required (`RELEASE_DIST` unless `release-local` is
+used). The build compiles the dashboard into the Go engine, builds the Python
+bundle with the embedded remote helpers, packages the OpenCode plugin, creates
+`<out>/versions/<utc>-<sha>/`, switches `current` atomically, and keeps the last
+three versions. It never writes the release configuration directory or
+`.runtime`.
 
 Running services keep their current version until restarted. Use the CLI to
-start or stop them when you want to pick up a new build.
+start or stop them when you want to pick up a new build. Release profiles point
+OpenCode at `<out>/current/plugin/opencode-deltarelay`; the source checkout is
+not part of the release runtime.
 
-The portable `dist/deltarelay-<id>-linux-amd64.tar.gz` contains only the three
-binaries and a README. It can be extracted anywhere; first run creates
-release-local configuration and state.
+The portable `<dist>/deltarelay-<id>-linux-amd64.tar.gz` contains the three
+binaries, the packaged OpenCode plugin, and a README. It can be extracted
+anywhere; first run creates release-local configuration and state.
 
 ## Profiles on this machine
 
@@ -148,9 +156,9 @@ git merge --no-ff dev -m "merge: describe the change"
 git push origin main
 git push backup main
 
-make release
+make release RELEASE_OUT=/path/to/.release RELEASE_DIST=/path/to/dist
 # or, without the portable tarball:
-make release-local
+make release-local RELEASE_OUT=/path/to/.release
 
 git switch dev
 ```
@@ -173,6 +181,9 @@ from a release. Configuration files stay portable between the two.
 
 - Keep secrets and machine state under `.runtime` or `.release/config`; both are
   git-ignored.
+- Release profiles store the OpenCode plugin path and user workspace explicitly;
+  they do not reference the source checkout. `setup.project` is source-mode-only
+  and is omitted from release configuration.
 - Tracked files and documentation must not contain local home paths. Use
   relative paths, `$PWD`, or placeholders in examples.
 - Before publishing, check the tree:

@@ -22,6 +22,11 @@ lifecycle ownership, and dependency direction. The normative relay contract is
   `--capture-dir` disables it.
 - The Go runtime is standard-library-only; the dashboard is static and
   framework-light.
+- Release artifacts are self-contained: each installed release includes the
+  OpenCode plugin under `plugin/opencode-deltarelay` and resolves execution
+  placeholders inside the release tree. Release profiles do not load the plugin
+  or source-only setup inputs from the checkout. `setup.project` is source-mode
+  only; an optional workspace directory is an explicit user selection.
 
 ## Package ownership
 
@@ -49,7 +54,7 @@ lifecycle ownership, and dependency direction. The normative relay contract is
 | `deploy/supervision` | Importable Python configuration, component lifecycle contracts, sanitized topology, observable state, process ownership, probes, network-change hints, incremental recovery coordination, persistent local state history, and control API. |
 | `deploy/openchamber` | Attach-only OpenChamber Desktop launcher and bridge-registration helper: sanitizes the environment, isolates XDG/OpenChamber state under the supervisor profile, preflights gate `/livez` with the local token, passes the shared `OPENCODE_CONFIG_DIR`, registers the materialized bridge plugin in shared OpenCode config, and execs the installed application with `OPENCODE_HOST`/`OPENCODE_SKIP_START`. It never owns OpenCode lifecycle. |
 | `deploy/*.py`, `deploy/providers` | Supervisor launchers, provider plugins, remote recovery helpers, and provider contract checking. |
-| `integration/opencode` | OpenCode V2 plugin that routes selected providers through the local gateway without automatic retries. |
+| `integration/opencode` | OpenCode V2 plugin that routes selected providers through the local gateway without automatic retries; release builds package it as `plugin/opencode-deltarelay`. |
 | `web` | Static Astro dashboard, feature controllers, pure library helpers, and DOM-level browser tests. |
 
 ## Dependency direction

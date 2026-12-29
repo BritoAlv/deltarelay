@@ -168,8 +168,11 @@ def validate(config):
         if 'port' in spec and (type(spec['port']) is not int or not 0 < spec['port'] < 65536):
             raise ControlError('invalid_port')
     setup = config.get('setup')
-    if setup is not None and (not isinstance(setup, dict) or set(setup) != {'project', 'config_file'} or
-                              any(not isinstance(v, str) or '\0' in v or not Path(v).is_absolute() for v in setup.values())):
+    if setup is not None and (not isinstance(setup, dict) or
+                              set(setup) - {'project', 'config_file'} or
+                              'config_file' not in setup or
+                              any(not isinstance(v, str) or '\0' in v or not Path(v).is_absolute()
+                                  for v in setup.values())):
         raise ControlError('invalid_configuration')
     if 'remote' not in config and setup is None:
         raise ControlError('remote_provider_required')

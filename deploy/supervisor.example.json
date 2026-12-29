@@ -15,7 +15,7 @@
     "config_file": "/home/YOU/.config/deltarelay/ssh.json"
   },
   "opencode_service_file": "/home/YOU/.local/state/opencode/service.json",
-  "opencode_directory": "/absolute/path/to/deltarelay",
+  "opencode_directory": "/absolute/path/to/workspace",
   "vscode": {
     "open_command": ["/usr/bin/code", "--new-window"]
   },
@@ -26,7 +26,7 @@
       "port": 8790
     },
     "gate": {
-      "command": ["/absolute/path/to/deltarelay/bin/deltarelay", "gate", "--listen", "127.0.0.1:18789", "--service-file", "/home/YOU/.local/state/opencode/service.json", "--gateway", "http://127.0.0.1:8788", "--local-token-file", "/home/YOU/.config/deltarelay/local.token", "--workspace-directory", "/absolute/path/to/deltarelay", "--health-cache", "2s"],
+      "command": ["/absolute/path/to/deltarelay/bin/deltarelay", "gate", "--listen", "127.0.0.1:18789", "--service-file", "/home/YOU/.local/state/opencode/service.json", "--gateway", "http://127.0.0.1:8788", "--local-token-file", "/home/YOU/.config/deltarelay/local.token", "--workspace-directory", "/absolute/path/to/workspace", "--health-cache", "2s"],
       "pid_file": "/home/YOU/.local/state/deltarelay/gate.pid",
       "port": 18789
     },

@@ -64,7 +64,8 @@ class SetupTest(unittest.TestCase):
         self.assertNotIn('remote', self.config)
         self.assertEqual(self.config['gate_url'], 'http://127.0.0.1:18789')
         self.assertIn('gate', self.config['components'])
-        self.assertIn('--workspace-directory', self.config['components']['gate']['command'])
+        self.assertNotIn('opencode_directory', self.config)
+        self.assertNotIn('--workspace-directory', self.config['components']['gate']['command'])
         self.assertEqual(self.config['name'], 'default')
         self.assertEqual(Path(self.config['project_root']), PROJECT)
         self.assertEqual(self.config['components']['dashboard']['command'][0], '@engine')
@@ -227,6 +228,31 @@ class SetupTest(unittest.TestCase):
         with patch.object(onboarding.shutil, 'which', return_value=None), \
                 patch.object(onboarding, 'run_command', side_effect=self.fake_runner(calls)), \
                 self.assertRaisesRegex(ProviderError, '^setup_go_required$'):
+            self.subject.setup.install(onboarding.validate_request(REQUEST))
+        self.assertEqual([call[0][-1] for call in calls], ['uname -s -m'])
+        self.assertFalse(self.subject.setup.pending.exists())
+
+    def test_source_setup_requires_an_explicit_project_without_embedded_tools(self):
+        config = json.loads(json.dumps(self.config))
+        config['setup'].pop('project')
+        subject = Supervisor(config)
+        self.addCleanup(subject.close)
+        calls = []
+        with patch.object(onboarding.shutil, 'which', return_value='/usr/bin/go'), \
+                patch.object(onboarding, 'run_command', side_effect=self.fake_runner(calls)), \
+                self.assertRaisesRegex(ProviderError, '^setup_project_required$'):
+            subject.setup.install(onboarding.validate_request(REQUEST))
+        self.assertEqual([call[0][-1] for call in calls], ['uname -s -m'])
+        self.assertFalse(subject.setup.pending.exists())
+
+    def test_frozen_setup_requires_embedded_tools_without_falling_back_to_source(self):
+        self.subject = self.supervisor()
+        calls = []
+        with patch.object(sys, 'frozen', True, create=True), \
+                patch.object(sys, '_MEIPASS', str(self.root / 'missing-bundle'), create=True), \
+                patch.object(onboarding.shutil, 'which', return_value='/usr/bin/go'), \
+                patch.object(onboarding, 'run_command', side_effect=self.fake_runner(calls)), \
+                self.assertRaisesRegex(ProviderError, '^embedded_tools_missing$'):
             self.subject.setup.install(onboarding.validate_request(REQUEST))
         self.assertEqual([call[0][-1] for call in calls], ['uname -s -m'])
         self.assertFalse(self.subject.setup.pending.exists())
